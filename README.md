@@ -59,6 +59,16 @@ Tracing destination:
 
 After the graph exists, run it with tracing enabled and inspect traces in LangSmith under agent `agentic-rag`, environment Local.
 
+## Invoke the graph
+
+After `.env` has `OPENAI_API_KEY`, run one question:
+
+```powershell
+uv run python -m agentic_rag "Summarize Project X" --user-id user-1 --thread-id thread-1
+```
+
+Reuse the same `--thread-id` to keep short-term memory for that conversation.
+
 ## Next
 
-Add application code after the environment is confirmed working.
+Add live MCP retrieval, embeddings, and a durable checkpointer.

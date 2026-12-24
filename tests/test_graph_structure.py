@@ -596,3 +596,85 @@ def test_checkpointer_keeps_thread_messages(monkeypatch):
 
     other = app.get_state(thread_config("thread-other")).values
     assert not other
+
+
+def test_invoke_graph_runs_with_thread_config(monkeypatch):
+    from agentic_rag.run import invoke_graph
+
+    def fake_planning(state):
+        return {
+            "plan": {
+                "rationale": "invoke",
+                "sub_questions": [
+                    {
+                        "id": "q1",
+                        "question": state.get("user_query") or "Question?",
+                        "priority": 1,
+                        "preferred_sources": ["general_knowledge"],
+                    }
+                ],
+            }
+        }
+
+    def fake_worker(state):
+        return {
+            "source_decision": {
+                "worker_id": state["worker_id"],
+                "source": "general_knowledge",
+                "query": state["sub_question"],
+                "filters": {},
+                "top_k": 3,
+            }
+        }
+
+    def fake_draft(prompt: str) -> dict:
+        question = prompt.split("Sub-question: ", 1)[1].splitlines()[0]
+        return {
+            "worker_id": "",
+            "sub_question": question,
+            "answer": f"draft::{question}",
+            "claims": [],
+            "insufficient_evidence": False,
+        }
+
+    def fake_summarizer(prompt: str) -> dict:
+        return {
+            "summary": "invoked answer",
+            "claims": [],
+            "citations": [],
+            "missing_sub_questions": [],
+            "memory_facts": [],
+        }
+
+    def fake_judge(prompt: str) -> dict:
+        return {
+            "passed": True,
+            "freshness_ok": True,
+            "correctness_ok": True,
+            "citations_ok": True,
+            "completeness_ok": True,
+            "failed_checks": [],
+            "retry_target": "none",
+            "retry_worker_ids": [],
+            "feedback": "ok",
+        }
+
+    monkeypatch.setattr("agentic_rag.nodes.llm_planning_node", fake_planning)
+    monkeypatch.setattr("agentic_rag.nodes.worker_llm", fake_worker)
+    monkeypatch.setattr("agentic_rag.nodes.draft_model", fake_draft)
+    monkeypatch.setattr("agentic_rag.nodes.summarizer_model", fake_summarizer)
+    monkeypatch.setattr("agentic_rag.nodes.judge_model", fake_judge)
+
+    app = build_graph()
+    result = invoke_graph(
+        "What is 2 + 2?",
+        user_id="user-1",
+        thread_id="thread-invoke",
+        app=app,
+    )
+
+    assert result["accepted"] is True
+    assert result["final_answer"]["text"] == "invoked answer"
+    saved = app.get_state(thread_config("thread-invoke")).values
+    assert saved["user_query"] == "What is 2 + 2?"
+    assert saved["thread_id"] == "thread-invoke"
