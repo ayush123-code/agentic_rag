@@ -8,8 +8,23 @@ from typing import Literal
 from langgraph.graph import END
 from langgraph.types import Send
 
-from agentic_rag.models import draft_model, planning_llm, worker_model
-from agentic_rag.state import MemoryFact, ParentState, WorkerDraft, WorkerResult, WorkerState
+from agentic_rag.models import (
+    draft_model,
+    judge_model,
+    planning_llm,
+    summarizer_model,
+    worker_model,
+)
+from agentic_rag.state import (
+    CombinedDraft,
+    FinalAnswer,
+    JudgeResult,
+    MemoryFact,
+    ParentState,
+    WorkerDraft,
+    WorkerResult,
+    WorkerState,
+)
 
 MAX_WORKERS = 5
 
@@ -37,6 +52,24 @@ Rules:
 - If the worker chose general knowledge and there is no evidence, answer from general knowledge.
 - Do not invent project facts that are not in the evidence.
 - Keep the draft concise and specific to the sub-question.
+"""
+
+SUMMARIZATION_SYSTEM_PROMPT = """You are the summarization LLM for an agentic RAG system.
+Merge the worker drafts into one final draft that answers the original user question.
+Rules:
+- Use only the worker drafts, claims, and evidence provided.
+- Cover every sub-question that has a usable draft.
+- List any sub-question that is missing or unanswered.
+- Attach citations for claims that come from evidence.
+- Do not invent project facts that are not in the worker results.
+"""
+
+JUDGE_SYSTEM_PROMPT = """You are the judge LLM for an agentic RAG system.
+Evaluate the final draft against the sub-questions, evidence, and citations.
+Check freshness, correctness, citations, and completeness.
+Set passed to true only when the draft is acceptable.
+If it fails, set retry_target to replan, refetch, or regenerate, and list retry_worker_ids.
+If it passes, set retry_target to none.
 """
 
 
@@ -164,3 +197,104 @@ def draft_llm(state: WorkerState) -> dict:
         "status": "ok",
         "worker_results": {state["worker_id"]: result},
     }
+
+
+def _format_worker_results(results: dict[str, WorkerResult] | None) -> str:
+    if not results:
+        return "No worker results."
+    blocks: list[str] = []
+    for worker_id, result in results.items():
+        draft = result.get("draft") or {}
+        evidence_lines = [
+            (
+                f"  - {item['evidence_id']} | {item['source']} | "
+                f"{item['fetched_at']} | {item['snippet']}"
+            )
+            for item in result.get("evidence") or []
+        ] or ["  - none"]
+        blocks.append(
+            "\n".join(
+                [
+                    f"Worker {worker_id}",
+                    f"Sub-question: {result.get('sub_question', '')}",
+                    f"Source: {result.get('source', '')}",
+                    f"Draft: {draft.get('answer') or result.get('response', '')}",
+                    "Evidence:",
+                    *evidence_lines,
+                ]
+            )
+        )
+    return "\n\n".join(blocks)
+
+
+def summarization_node(state: ParentState) -> dict:
+    """Merge worker drafts into one cited combined draft."""
+    plan = state.get("plan") or {}
+    sub_questions = plan.get("sub_questions") or []
+    question_lines = [
+        f"- {item['id']}: {item['question']}" for item in sub_questions
+    ] or ["- none"]
+    prompt = (
+        f"{SUMMARIZATION_SYSTEM_PROMPT}\n\n"
+        f"User question:\n{state.get('user_query', '')}\n\n"
+        f"Sub-questions:\n" + "\n".join(question_lines) + "\n\n"
+        f"Worker results:\n{_format_worker_results(state.get('worker_results'))}"
+    )
+    combined_draft: CombinedDraft = summarizer_model(prompt)
+    return {"combined_draft": combined_draft}
+
+
+def judge_node(state: ParentState) -> dict:
+    """Evaluate the combined draft against evidence, citations, and sub-questions."""
+    plan = state.get("plan") or {}
+    combined = state.get("combined_draft") or {}
+    sub_questions = plan.get("sub_questions") or []
+    question_lines = [
+        f"- {item['id']}: {item['question']}" for item in sub_questions
+    ] or ["- none"]
+    citations = combined.get("citations") or []
+    citation_lines = [
+        f"- {item['marker']} -> {item['evidence_id']} ({item['source']}, {item['fetched_at']})"
+        for item in citations
+    ] or ["- none"]
+    prompt = (
+        f"{JUDGE_SYSTEM_PROMPT}\n\n"
+        f"User question:\n{state.get('user_query', '')}\n\n"
+        f"Sub-questions:\n" + "\n".join(question_lines) + "\n\n"
+        f"Final draft:\n{combined.get('summary', '')}\n\n"
+        f"Citations:\n" + "\n".join(citation_lines) + "\n\n"
+        f"Evidence:\n{_format_worker_results(state.get('worker_results'))}"
+    )
+    judge_result: JudgeResult = judge_model(prompt)
+    return {
+        "judge_result": judge_result,
+        "accepted": bool(judge_result.get("passed")),
+    }
+
+
+def route_after_judge(state: ParentState) -> Literal["accept_node", "reject_node"]:
+    """Accept a passing draft; otherwise take the temporary reject exit."""
+    if (state.get("judge_result") or {}).get("passed"):
+        return "accept_node"
+    return "reject_node"
+
+
+def accept_node(state: ParentState) -> dict:
+    """Write the final cited answer and end the graph."""
+    combined = state.get("combined_draft") or {}
+    final_answer: FinalAnswer = {
+        "text": combined.get("summary", ""),
+        "citations": list(combined.get("citations") or []),
+        "as_of": datetime.now(UTC).isoformat(),
+        "unresolved": list(combined.get("missing_sub_questions") or []),
+    }
+    return {
+        "final_answer": final_answer,
+        "accepted": True,
+        "messages": [{"role": "assistant", "content": final_answer["text"]}],
+    }
+
+
+def reject_node(state: ParentState) -> dict:
+    """Temporary reject exit. Retry routing will be added later."""
+    return {"accepted": False}

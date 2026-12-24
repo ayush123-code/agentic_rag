@@ -71,9 +71,39 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
             "insufficient_evidence": False,
         }
 
+    def fake_summarizer(prompt: str) -> dict:
+        return {
+            "summary": "Project X summary from worker drafts.",
+            "claims": [{"text": "Project X summary from worker drafts.", "evidence_ids": ["q1-stub-1"]}],
+            "citations": [
+                {
+                    "marker": "[1]",
+                    "evidence_id": "q1-stub-1",
+                    "source": "notion",
+                    "fetched_at": "2026-12-24T00:00:00+00:00",
+                }
+            ],
+            "missing_sub_questions": [],
+        }
+
+    def fake_judge(prompt: str) -> dict:
+        return {
+            "passed": True,
+            "freshness_ok": True,
+            "correctness_ok": True,
+            "citations_ok": True,
+            "completeness_ok": True,
+            "failed_checks": [],
+            "retry_target": "none",
+            "retry_worker_ids": [],
+            "feedback": "ok",
+        }
+
     monkeypatch.setattr("agentic_rag.nodes.llm_planning_node", fake_planning)
     monkeypatch.setattr("agentic_rag.nodes.worker_llm", fake_worker)
     monkeypatch.setattr("agentic_rag.nodes.draft_model", fake_draft)
+    monkeypatch.setattr("agentic_rag.nodes.summarizer_model", fake_summarizer)
+    monkeypatch.setattr("agentic_rag.nodes.judge_model", fake_judge)
 
     app = build_graph()
     result = app.invoke(
@@ -93,6 +123,10 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
     assert result["worker_results"]["q2"]["evidence"] == []
     assert result["worker_results"]["q1"]["draft"]["answer"].startswith("draft::")
     assert result["worker_results"]["q2"]["draft"]["answer"].startswith("draft::")
+    assert result["combined_draft"]["summary"] == "Project X summary from worker drafts."
+    assert result["judge_result"]["passed"] is True
+    assert result["accepted"] is True
+    assert result["final_answer"]["text"] == "Project X summary from worker drafts."
 
 
 def test_planning_prompt_includes_long_term_memory(monkeypatch):
@@ -132,3 +166,40 @@ def test_planning_prompt_includes_long_term_memory(monkeypatch):
 
     assert "Project X: high priority" in captured["prompt"]
     assert "Summarize Project X" in captured["prompt"]
+
+
+def test_reject_path_ends_without_final_answer(monkeypatch):
+    from agentic_rag.nodes import judge_node, reject_node, route_after_judge
+
+    def fake_judge(prompt: str) -> dict:
+        return {
+            "passed": False,
+            "freshness_ok": False,
+            "correctness_ok": True,
+            "citations_ok": True,
+            "completeness_ok": True,
+            "failed_checks": ["freshness"],
+            "retry_target": "refetch",
+            "retry_worker_ids": ["q1"],
+            "feedback": "stale evidence",
+        }
+
+    monkeypatch.setattr("agentic_rag.nodes.judge_model", fake_judge)
+    judged = judge_node(
+        {
+            "user_query": "Summarize Project X",
+            "plan": {"rationale": "split", "sub_questions": []},
+            "combined_draft": {
+                "summary": "draft",
+                "claims": [],
+                "citations": [],
+                "missing_sub_questions": [],
+            },
+            "worker_results": {},
+        }
+    )
+    assert judged["accepted"] is False
+    assert route_after_judge(judged) == "reject_node"
+    rejected = reject_node(judged)
+    assert rejected["accepted"] is False
+    assert "final_answer" not in rejected
