@@ -1,0 +1,33 @@
+[project]
+name = "agentic-rag"
+version = "0.1.0"
+description = "Production-grade agentic RAG system using LangChain, LangGraph, and LangSmith."
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "langchain>=1.7.0",
+    "langgraph>=1.3.0",
+    "langsmith>=0.18.0",
+    "langchain-openai>=1.8.0",
+    "langchain-text-splitters>=0.3.0",
+    "langchain-chroma>=1.2.0",
+    "langchain-mcp-adapters>=0.3.0",
+    "mcp>=1.24,<2",
+    "python-dotenv>=1.0.0",
+    "pydantic-settings>=2.0.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.8.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
