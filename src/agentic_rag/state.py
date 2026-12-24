@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import operator
 from typing import Annotated, Literal, NotRequired
 
 from langchain_core.messages import AnyMessage
@@ -117,6 +116,22 @@ class FinalAnswer(TypedDict):
     unresolved: list[str]
 
 
+WORKER_RESULTS_RESET = "__reset__"
+
+
+def merge_worker_results(
+    left: dict[str, WorkerResult] | None,
+    right: dict[str, WorkerResult] | None,
+) -> dict[str, WorkerResult]:
+    """Merge parallel worker results, or replace them when a retry resets the run."""
+    incoming = dict(right or {})
+    if incoming.pop(WORKER_RESULTS_RESET, None):
+        return incoming
+    merged = dict(left or {})
+    merged.update(incoming)
+    return merged
+
+
 class ParentState(TypedDict):
     """Short-term graph state for one thread."""
 
@@ -126,9 +141,12 @@ class ParentState(TypedDict):
     user_id: NotRequired[str]
     long_term_memory: NotRequired[list[MemoryFact]]
     plan: NotRequired[Plan | None]
-    worker_results: Annotated[dict[str, WorkerResult], operator.or_]
+    worker_results: Annotated[dict[str, WorkerResult], merge_worker_results]
     combined_draft: NotRequired[CombinedDraft | None]
     judge_result: NotRequired[JudgeResult | None]
+    judge_feedback: NotRequired[str]
+    retry_target: NotRequired[Literal["none", "replan", "refetch", "regenerate"]]
+    retry_worker_ids: NotRequired[list[str]]
     accepted: bool
     attempts: int
     max_attempts: NotRequired[int]
@@ -146,4 +164,5 @@ class WorkerState(TypedDict):
     evidence: NotRequired[list[EvidenceItem]]
     draft: NotRequired[WorkerDraft | None]
     status: Literal["pending", "ok", "empty", "error"]
-    worker_results: Annotated[dict[str, WorkerResult], operator.or_]
+    retry_feedback: NotRequired[str]
+    worker_results: Annotated[dict[str, WorkerResult], merge_worker_results]

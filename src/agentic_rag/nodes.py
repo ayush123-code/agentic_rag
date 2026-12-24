@@ -17,6 +17,7 @@ from agentic_rag.models import (
     worker_model,
 )
 from agentic_rag.state import (
+    WORKER_RESULTS_RESET,
     CombinedDraft,
     FinalAnswer,
     JudgeResult,
@@ -28,6 +29,7 @@ from agentic_rag.state import (
 )
 
 MAX_WORKERS = 5
+DEFAULT_MAX_ATTEMPTS = 3
 
 PLANNING_SYSTEM_PROMPT = """You are the planning LLM for an agentic RAG system.
 Read the user question and break it into independent sub-questions based on intent.
@@ -36,6 +38,7 @@ Rules:
 - Emit at most 5 sub-questions.
 - Make each sub-question specific enough for one worker to answer.
 - Prefer parallel sub-questions when the user asks for several facts.
+- If judge feedback is present, use it to fix the previous plan.
 """
 
 WORKER_SYSTEM_PROMPT = """You are a worker LLM.
@@ -44,6 +47,7 @@ For the given sub-question, decide where the answer should come from:
 - vector_index for indexed documents
 - general_knowledge when no retrieval is needed
 Do not fetch data. Only choose the source and write the search query.
+If judge feedback is present, use it to correct the previous source choice.
 """
 
 DRAFT_SYSTEM_PROMPT = """You are the draft LLM for an agentic RAG system.
@@ -68,6 +72,7 @@ Rules:
 - Keep only stable facts, such as project status, owners, or decisions.
 - Skip one-off details that only answer the current question.
 - If nothing is durable, return an empty memory_facts list.
+- If judge feedback is present, use it to fix the previous draft.
 """
 
 JUDGE_SYSTEM_PROMPT = """You are the judge LLM for an agentic RAG system.
@@ -120,7 +125,8 @@ def llm_planning_node(state: ParentState) -> dict:
         f"{PLANNING_SYSTEM_PROMPT}\n\n"
         f"User id:\n{user_id or 'unknown'}\n\n"
         f"Long-term memory:\n{memory}\n\n"
-        f"User question:\n{query}"
+        f"User question:\n{query}\n\n"
+        f"Judge feedback:\n{state.get('judge_feedback') or 'None'}"
     )
     plan = planning_llm(prompt)
     sub_questions = list(plan.get("sub_questions") or [])[:MAX_WORKERS]
@@ -143,6 +149,7 @@ def fan_out_workers(state: ParentState) -> list[Send] | str:
                     "message_worker": [{"role": "user", "content": item["question"]}],
                     "status": "pending",
                     "evidence": [],
+                    "retry_feedback": state.get("judge_feedback") or "",
                     "worker_results": {},
                 },
             )
@@ -150,12 +157,50 @@ def fan_out_workers(state: ParentState) -> list[Send] | str:
     return sends or END
 
 
+def fan_out_retry_workers(state: ParentState) -> list[Send] | str:
+    """Resend only workers marked error after a refetch reject."""
+    plan = state.get("plan") or {}
+    questions = {
+        item["id"]: item["question"]
+        for item in (plan.get("sub_questions") or [])[:MAX_WORKERS]
+    }
+    results = state.get("worker_results") or {}
+    retry_ids = [
+        worker_id
+        for worker_id, result in results.items()
+        if result.get("status") == "error"
+    ] or list(state.get("retry_worker_ids") or [])
+    sends: list[Send] = []
+    for worker_id in retry_ids:
+        question = questions.get(worker_id) or (results.get(worker_id) or {}).get(
+            "sub_question", ""
+        )
+        if not question:
+            continue
+        sends.append(
+            Send(
+                "worker",
+                {
+                    "worker_id": worker_id,
+                    "sub_question": question,
+                    "message_worker": [{"role": "user", "content": question}],
+                    "status": "error",
+                    "evidence": [],
+                    "retry_feedback": state.get("judge_feedback") or "",
+                    "worker_results": {},
+                },
+            )
+        )
+    return sends or "summarization_node"
+
+
 def worker_llm(state: WorkerState) -> dict:
     """Choose live MCP, indexed data, or general knowledge for this sub-question."""
     prompt = (
         f"{WORKER_SYSTEM_PROMPT}\n\n"
         f"Worker id: {state['worker_id']}\n"
-        f"Sub-question: {state['sub_question']}"
+        f"Sub-question: {state['sub_question']}\n"
+        f"Judge feedback:\n{state.get('retry_feedback') or 'None'}"
     )
     decision = worker_model(prompt)
     decision["worker_id"] = state["worker_id"]
@@ -269,7 +314,8 @@ def summarization_node(state: ParentState) -> dict:
         f"User id:\n{state.get('user_id') or 'unknown'}\n\n"
         f"User question:\n{state.get('user_query', '')}\n\n"
         f"Sub-questions:\n" + "\n".join(question_lines) + "\n\n"
-        f"Worker results:\n{_format_worker_results(state.get('worker_results'))}"
+        f"Worker results:\n{_format_worker_results(state.get('worker_results'))}\n\n"
+        f"Judge feedback:\n{state.get('judge_feedback') or 'None'}"
     )
     combined_draft: CombinedDraft = summarizer_model(prompt)
     user_id = state.get("user_id") or ""
@@ -309,8 +355,12 @@ def judge_node(state: ParentState) -> dict:
     }
 
 
+def _max_attempts(state: ParentState) -> int:
+    return int(state.get("max_attempts") or DEFAULT_MAX_ATTEMPTS)
+
+
 def route_after_judge(state: ParentState) -> Literal["accept_node", "reject_node"]:
-    """Accept a passing draft; otherwise take the temporary reject exit."""
+    """Accept a passing draft; otherwise prepare a retry or stop."""
     if (state.get("judge_result") or {}).get("passed"):
         return "accept_node"
     return "reject_node"
@@ -341,5 +391,58 @@ def accept_node(state: ParentState) -> dict:
 
 
 def reject_node(state: ParentState) -> dict:
-    """Temporary reject exit. Retry routing will be added later."""
-    return {"accepted": False}
+    """Record the failed judge result and clear only the state that retry needs."""
+    judge = state.get("judge_result") or {}
+    attempts = int(state.get("attempts") or 0) + 1
+    target = judge.get("retry_target") or "replan"
+    retry_worker_ids = list(judge.get("retry_worker_ids") or [])
+    update: dict = {
+        "accepted": False,
+        "attempts": attempts,
+        "judge_feedback": judge.get("feedback") or "",
+        "retry_target": target,
+        "retry_worker_ids": retry_worker_ids,
+        "final_answer": None,
+    }
+    if attempts >= _max_attempts(state):
+        return update
+    if target == "replan":
+        update.update(
+            {
+                "plan": None,
+                "worker_results": {WORKER_RESULTS_RESET: True},
+                "combined_draft": None,
+                "judge_result": None,
+            }
+        )
+    elif target == "refetch":
+        results = dict(state.get("worker_results") or {})
+        failed_ids = retry_worker_ids or [
+            worker_id
+            for worker_id, result in results.items()
+            if result.get("status") == "error"
+        ]
+        for worker_id in failed_ids:
+            if worker_id in results:
+                results[worker_id] = {**results[worker_id], "status": "error"}
+        update["worker_results"] = results
+        update["combined_draft"] = None
+        update["retry_worker_ids"] = failed_ids
+    else:
+        update["combined_draft"] = None
+        update["retry_target"] = "regenerate"
+    return update
+
+
+def route_after_reject(
+    state: ParentState,
+) -> Literal["llm_planning_node", "summarization_node", "__end__"] | list[Send]:
+    """Loop back to planning, failed workers, or summarization until attempts run out."""
+    if int(state.get("attempts") or 0) >= _max_attempts(state):
+        return END
+    target = state.get("retry_target") or "replan"
+    if target == "replan":
+        return "llm_planning_node"
+    if target == "refetch":
+        return fan_out_retry_workers(state)
+    return "summarization_node"

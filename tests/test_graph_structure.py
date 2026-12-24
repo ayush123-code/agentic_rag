@@ -2,7 +2,7 @@
 
 from agentic_rag.graph import build_graph
 from agentic_rag.memory import clear_memory_store, load_memory, save_memory
-from agentic_rag.nodes import fan_out_workers, route_after_worker
+from agentic_rag.nodes import fan_out_retry_workers, fan_out_workers, route_after_worker
 
 
 def setup_function():
@@ -240,7 +240,7 @@ def test_summarization_prompt_asks_for_memory_facts(monkeypatch):
 
 
 def test_reject_path_ends_without_final_answer(monkeypatch):
-    from agentic_rag.nodes import judge_node, reject_node, route_after_judge
+    from agentic_rag.nodes import judge_node, reject_node, route_after_judge, route_after_reject
 
     def fake_judge(prompt: str) -> dict:
         return {
@@ -272,10 +272,31 @@ def test_reject_path_ends_without_final_answer(monkeypatch):
     )
     assert judged["accepted"] is False
     assert route_after_judge(judged) == "reject_node"
-    rejected = reject_node(judged)
+    rejected = reject_node(
+        {
+            **judged,
+            "attempts": 0,
+            "max_attempts": 3,
+            "worker_results": {
+                "q1": {
+                    "id": "q1",
+                    "sub_question": "What are the project goals?",
+                    "source": "notion",
+                    "status": "ok",
+                    "response": "old",
+                    "tool_call": {"name": "notion", "args": {}, "worked": True},
+                    "evidence": [],
+                }
+            },
+        }
+    )
     assert rejected["accepted"] is False
-    assert "final_answer" not in rejected
+    assert rejected["attempts"] == 1
+    assert rejected["judge_feedback"] == "stale evidence"
+    assert rejected["worker_results"]["q1"]["status"] == "error"
+    assert rejected["combined_draft"] is None
     assert "long_term_memory" not in rejected
+    assert route_after_reject({**judged, **rejected, "plan": {"sub_questions": []}}) != "accept_node"
 
 
 def test_planning_loads_memory_for_user_id(monkeypatch):
@@ -319,3 +340,138 @@ def test_planning_loads_memory_for_user_id(monkeypatch):
     assert "owned by user 1" in captured["prompt"]
     assert "owned by user 2" not in captured["prompt"]
     assert result["long_term_memory"][0]["user_id"] == "user-1"
+
+
+def test_replan_clears_run_state_and_keeps_feedback():
+    from agentic_rag.nodes import reject_node, route_after_reject
+    from agentic_rag.state import merge_worker_results
+
+    rejected = reject_node(
+        {
+            "attempts": 0,
+            "max_attempts": 3,
+            "judge_result": {
+                "passed": False,
+                "freshness_ok": True,
+                "correctness_ok": False,
+                "citations_ok": True,
+                "completeness_ok": False,
+                "failed_checks": ["correctness"],
+                "retry_target": "replan",
+                "retry_worker_ids": [],
+                "feedback": "wrong split",
+            },
+            "worker_results": {"q1": {"id": "q1"}},
+            "combined_draft": {"summary": "old"},
+        }
+    )
+    cleared = merge_worker_results({"q1": {"id": "q1"}}, rejected["worker_results"])
+    assert rejected["plan"] is None
+    assert rejected["combined_draft"] is None
+    assert rejected["judge_result"] is None
+    assert rejected["judge_feedback"] == "wrong split"
+    assert cleared == {}
+    assert route_after_reject(rejected) == "llm_planning_node"
+
+
+def test_refetch_fans_out_only_error_workers():
+    sends = fan_out_retry_workers(
+        {
+            "judge_feedback": "stale evidence",
+            "retry_worker_ids": ["q1"],
+            "plan": {
+                "rationale": "split",
+                "sub_questions": [
+                    {
+                        "id": "q1",
+                        "question": "What are the project goals?",
+                        "priority": 1,
+                        "preferred_sources": ["notion"],
+                    },
+                    {
+                        "id": "q2",
+                        "question": "What is 2 + 2?",
+                        "priority": 2,
+                        "preferred_sources": ["general_knowledge"],
+                    },
+                ],
+            },
+            "worker_results": {
+                "q1": {
+                    "id": "q1",
+                    "sub_question": "What are the project goals?",
+                    "source": "notion",
+                    "status": "error",
+                    "response": "old",
+                    "tool_call": {"name": "notion", "args": {}, "worked": False},
+                    "evidence": [],
+                },
+                "q2": {
+                    "id": "q2",
+                    "sub_question": "What is 2 + 2?",
+                    "source": "general_knowledge",
+                    "status": "ok",
+                    "response": "4",
+                    "tool_call": {"name": "general_knowledge", "args": {}, "worked": True},
+                    "evidence": [],
+                },
+            },
+        }
+    )
+    assert len(sends) == 1
+    assert sends[0].node == "worker"
+    assert sends[0].arg["worker_id"] == "q1"
+    assert sends[0].arg["status"] == "error"
+
+
+def test_regenerate_clears_combined_draft_and_returns_to_summarization():
+    from agentic_rag.nodes import reject_node, route_after_reject
+
+    rejected = reject_node(
+        {
+            "attempts": 0,
+            "max_attempts": 3,
+            "judge_result": {
+                "passed": False,
+                "freshness_ok": True,
+                "correctness_ok": True,
+                "citations_ok": False,
+                "completeness_ok": True,
+                "failed_checks": ["citations"],
+                "retry_target": "regenerate",
+                "retry_worker_ids": [],
+                "feedback": "missing citation",
+            },
+            "combined_draft": {"summary": "old"},
+            "worker_results": {"q1": {"id": "q1", "status": "ok"}},
+        }
+    )
+    assert rejected["combined_draft"] is None
+    assert rejected["judge_feedback"] == "missing citation"
+    assert route_after_reject(rejected) == "summarization_node"
+
+
+def test_retry_stops_at_max_attempts():
+    from langgraph.graph import END
+
+    from agentic_rag.nodes import reject_node, route_after_reject
+
+    rejected = reject_node(
+        {
+            "attempts": 2,
+            "max_attempts": 3,
+            "judge_result": {
+                "passed": False,
+                "freshness_ok": False,
+                "correctness_ok": True,
+                "citations_ok": True,
+                "completeness_ok": True,
+                "failed_checks": ["freshness"],
+                "retry_target": "refetch",
+                "retry_worker_ids": ["q1"],
+                "feedback": "still stale",
+            },
+        }
+    )
+    assert rejected["attempts"] == 3
+    assert route_after_reject(rejected) == END
