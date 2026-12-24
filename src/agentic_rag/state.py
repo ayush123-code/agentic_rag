@@ -11,6 +11,7 @@ from typing_extensions import TypedDict
 
 
 class MemoryFact(TypedDict):
+    user_id: str
     key: str
     value: str
     source: str
@@ -94,6 +95,7 @@ class CombinedDraft(TypedDict):
     claims: list[Claim]
     citations: list[Citation]
     missing_sub_questions: list[str]
+    memory_facts: list[MemoryFact]
 
 
 class JudgeResult(TypedDict):

@@ -8,6 +8,7 @@ from typing import Literal
 from langgraph.graph import END
 from langgraph.types import Send
 
+from agentic_rag.memory import load_memory, merge_memory, save_memory
 from agentic_rag.models import (
     draft_model,
     judge_model,
@@ -62,6 +63,11 @@ Rules:
 - List any sub-question that is missing or unanswered.
 - Attach citations for claims that come from evidence.
 - Do not invent project facts that are not in the worker results.
+- Also emit memory_facts: durable facts worth keeping for this user.
+- Each memory fact needs user_id, key, value, source, confidence, and updated_at.
+- Keep only stable facts, such as project status, owners, or decisions.
+- Skip one-off details that only answer the current question.
+- If nothing is durable, return an empty memory_facts list.
 """
 
 JUDGE_SYSTEM_PROMPT = """You are the judge LLM for an agentic RAG system.
@@ -73,29 +79,53 @@ If it passes, set retry_target to none.
 """
 
 
+def _facts_for_user(facts: list[MemoryFact] | None, user_id: str) -> list[MemoryFact]:
+    if not user_id:
+        return list(facts or [])
+    return [
+        fact
+        for fact in facts or []
+        if not fact.get("user_id") or fact.get("user_id") == user_id
+    ]
+
+
+def _load_user_memory(state: ParentState) -> list[MemoryFact]:
+    user_id = state.get("user_id") or ""
+    stored = load_memory(user_id)
+    if stored:
+        return stored
+    return _facts_for_user(state.get("long_term_memory"), user_id)
+
+
 def _format_memory(facts: list[MemoryFact] | None) -> str:
     if not facts:
         return "No long-term memory."
     lines = [
-        f"- {fact['key']}: {fact['value']} (source={fact['source']}, confidence={fact['confidence']})"
+        (
+            f"- [{fact.get('user_id', '')}] {fact['key']}: {fact['value']} "
+            f"(source={fact['source']}, confidence={fact['confidence']})"
+        )
         for fact in facts
     ]
     return "\n".join(lines)
 
 
 def llm_planning_node(state: ParentState) -> dict:
-    """Decompose the user question into parallel sub-questions."""
+    """Load this user's long-term memory, then decompose the question."""
     query = state.get("user_query") or ""
-    memory = _format_memory(state.get("long_term_memory"))
+    user_id = state.get("user_id") or ""
+    memory_facts = _load_user_memory(state)
+    memory = _format_memory(memory_facts)
     prompt = (
         f"{PLANNING_SYSTEM_PROMPT}\n\n"
+        f"User id:\n{user_id or 'unknown'}\n\n"
         f"Long-term memory:\n{memory}\n\n"
         f"User question:\n{query}"
     )
     plan = planning_llm(prompt)
     sub_questions = list(plan.get("sub_questions") or [])[:MAX_WORKERS]
     plan["sub_questions"] = sub_questions
-    return {"plan": plan}
+    return {"plan": plan, "long_term_memory": memory_facts}
 
 
 def fan_out_workers(state: ParentState) -> list[Send] | str:
@@ -236,11 +266,18 @@ def summarization_node(state: ParentState) -> dict:
     ] or ["- none"]
     prompt = (
         f"{SUMMARIZATION_SYSTEM_PROMPT}\n\n"
+        f"User id:\n{state.get('user_id') or 'unknown'}\n\n"
         f"User question:\n{state.get('user_query', '')}\n\n"
         f"Sub-questions:\n" + "\n".join(question_lines) + "\n\n"
         f"Worker results:\n{_format_worker_results(state.get('worker_results'))}"
     )
     combined_draft: CombinedDraft = summarizer_model(prompt)
+    user_id = state.get("user_id") or ""
+    combined_draft["memory_facts"] = merge_memory(
+        [],
+        combined_draft.get("memory_facts"),
+        user_id,
+    )
     return {"combined_draft": combined_draft}
 
 
@@ -280,17 +317,25 @@ def route_after_judge(state: ParentState) -> Literal["accept_node", "reject_node
 
 
 def accept_node(state: ParentState) -> dict:
-    """Write the final cited answer and end the graph."""
+    """Write the final cited answer and keep accepted memory facts for this user."""
     combined = state.get("combined_draft") or {}
+    user_id = state.get("user_id") or ""
     final_answer: FinalAnswer = {
         "text": combined.get("summary", ""),
         "citations": list(combined.get("citations") or []),
         "as_of": datetime.now(UTC).isoformat(),
         "unresolved": list(combined.get("missing_sub_questions") or []),
     }
+    memory_facts = merge_memory(
+        _load_user_memory(state),
+        combined.get("memory_facts"),
+        user_id,
+    )
+    save_memory(user_id, memory_facts)
     return {
         "final_answer": final_answer,
         "accepted": True,
+        "long_term_memory": memory_facts,
         "messages": [{"role": "assistant", "content": final_answer["text"]}],
     }
 
