@@ -20,6 +20,14 @@ copy .env.example .env
 
 Then edit `.env` and add your API keys.
 
+Create the LangSmith agent once in the AWS US workspace before sending traces:
+
+1. Open [https://aws.smith.langchain.com](https://aws.smith.langchain.com)
+2. Create or connect an agent with Agent ID `agentic-rag`
+3. Use the `local` environment
+
+LangGraph tracing is enabled by the environment variables in `.env`. Do not set `LANGSMITH_PROJECT` while `LANGSMITH_AGENT_ID` and `LANGSMITH_AGENT_ENVIRONMENT` are set.
+
 Activate the virtual environment if you want a shell session:
 
 ```powershell
@@ -40,6 +48,16 @@ uv run python -c "import langchain, langgraph, langsmith; print('environment ok'
 - MCP adapters for live sources
 - FastAPI and Uvicorn
 - pytest and Ruff for later development
+
+## LangSmith tracing
+
+Tracing destination:
+
+- `LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com`
+- `LANGSMITH_AGENT_ID=agentic-rag`
+- `LANGSMITH_AGENT_ENVIRONMENT=local`
+
+After the graph exists, run it with tracing enabled and inspect traces in LangSmith under agent `agentic-rag`, environment Local.
 
 ## Next
 

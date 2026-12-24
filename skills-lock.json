@@ -1,0 +1,61 @@
+{
+  "skills": {
+    "langsmith-custom-apps": {
+      "commit": "187067bffc807f081db6a302317e33ada331dabd",
+      "computedHash": "2c21a79069bfad0748ffbf470909027aafa4d308502692739ddadb240fb93a3a",
+      "installMode": "copy",
+      "skillPath": "config/skills/langsmith-custom-apps/SKILL.md",
+      "source": "langchain-ai/langsmith-skills",
+      "sourceType": "github"
+    },
+    "langsmith-dataset": {
+      "commit": "187067bffc807f081db6a302317e33ada331dabd",
+      "computedHash": "e4ca1cbc3889b561c15c8bf28a69fe29e25e442afb85b5253f46b8b6e585754e",
+      "installMode": "copy",
+      "skillPath": "config/skills/langsmith-dataset/SKILL.md",
+      "source": "langchain-ai/langsmith-skills",
+      "sourceType": "github"
+    },
+    "langsmith-evaluator": {
+      "commit": "187067bffc807f081db6a302317e33ada331dabd",
+      "computedHash": "3af74119a031da8414a8bc0fc46224d95c9282a9d4ed715522f6a5a4053e50c2",
+      "installMode": "copy",
+      "skillPath": "config/skills/langsmith-evaluator/SKILL.md",
+      "source": "langchain-ai/langsmith-skills",
+      "sourceType": "github"
+    },
+    "langsmith-experiment-diagnosis": {
+      "commit": "187067bffc807f081db6a302317e33ada331dabd",
+      "computedHash": "f31beb349c8679c3bb5850fecd19626d68a7ea758c1ce636a97aaa5f7df47c32",
+      "installMode": "copy",
+      "skillPath": "config/skills/langsmith-experiment-diagnosis/SKILL.md",
+      "source": "langchain-ai/langsmith-skills",
+      "sourceType": "github"
+    },
+    "langsmith-graph-evaluator": {
+      "commit": "187067bffc807f081db6a302317e33ada331dabd",
+      "computedHash": "32e2e9b38185111aebd1e45537c65314596784f515e5c2cead8e7899c5b6c6b6",
+      "installMode": "copy",
+      "skillPath": "config/skills/langsmith-graph-evaluator/SKILL.md",
+      "source": "langchain-ai/langsmith-skills",
+      "sourceType": "github"
+    },
+    "langsmith-online-eval-engineering": {
+      "commit": "187067bffc807f081db6a302317e33ada331dabd",
+      "computedHash": "b48adf44d638a36bb1731757d3ea24dec742df649e35e818283651e6873974ae",
+      "installMode": "copy",
+      "skillPath": "config/skills/langsmith-online-eval-engineering/SKILL.md",
+      "source": "langchain-ai/langsmith-skills",
+      "sourceType": "github"
+    },
+    "langsmith-trace": {
+      "commit": "187067bffc807f081db6a302317e33ada331dabd",
+      "computedHash": "935b92c84d084684347dc2caf25dcf28b373f950316abc5b19306641a72d9eae",
+      "installMode": "copy",
+      "skillPath": "config/skills/langsmith-trace/SKILL.md",
+      "source": "langchain-ai/langsmith-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

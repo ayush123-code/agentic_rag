@@ -1,0 +1,36 @@
+"""Chat model calls for the agentic RAG graph."""
+
+from dotenv import load_dotenv
+from langchain.chat_models import init_chat_model
+
+from agentic_rag.state import Plan, SourceDecision
+
+load_dotenv()
+
+LUNA_MODEL = "openai:gpt-6-luna"
+
+
+def _luna():
+    return init_chat_model(LUNA_MODEL, use_responses_api=True, temperature=0)
+
+
+def planning_llm(prompt: str) -> Plan:
+    """Invoke the planner and return a Plan."""
+    return _luna().with_structured_output(Plan).invoke(prompt)
+
+
+def worker_model(prompt: str) -> SourceDecision:
+    """Invoke the worker and return a SourceDecision."""
+    return _luna().with_structured_output(SourceDecision).invoke(prompt)
+
+
+def draft_model(prompt: str) -> str | list:
+    """Invoke the draft model with a prompt."""
+    response = _luna().invoke(prompt)
+    return response.content
+
+
+def judge_model(prompt: str) -> str | list:
+    """Invoke the judge model with a prompt."""
+    response = _luna().invoke(prompt)
+    return response.content
