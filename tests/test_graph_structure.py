@@ -61,8 +61,15 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
             }
         }
 
-    def fake_draft(prompt: str) -> str:
-        return f"draft::{prompt.split('Sub-question: ', 1)[1].splitlines()[0]}"
+    def fake_draft(prompt: str) -> dict:
+        question = prompt.split("Sub-question: ", 1)[1].splitlines()[0]
+        return {
+            "worker_id": "",
+            "sub_question": question,
+            "answer": f"draft::{question}",
+            "claims": [{"text": f"draft::{question}", "evidence_ids": []}],
+            "insufficient_evidence": False,
+        }
 
     monkeypatch.setattr("agentic_rag.nodes.llm_planning_node", fake_planning)
     monkeypatch.setattr("agentic_rag.nodes.worker_llm", fake_worker)
@@ -86,3 +93,42 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
     assert result["worker_results"]["q2"]["evidence"] == []
     assert result["worker_results"]["q1"]["draft"]["answer"].startswith("draft::")
     assert result["worker_results"]["q2"]["draft"]["answer"].startswith("draft::")
+
+
+def test_planning_prompt_includes_long_term_memory(monkeypatch):
+    captured = {}
+
+    def fake_planning(prompt: str) -> dict:
+        captured["prompt"] = prompt
+        return {
+            "rationale": "use memory",
+            "sub_questions": [
+                {
+                    "id": "q1",
+                    "question": "What is the status of Project X?",
+                    "priority": 1,
+                    "preferred_sources": ["jira"],
+                }
+            ],
+        }
+
+    monkeypatch.setattr("agentic_rag.nodes.planning_llm", fake_planning)
+    from agentic_rag.nodes import llm_planning_node
+
+    llm_planning_node(
+        {
+            "user_query": "Summarize Project X",
+            "long_term_memory": [
+                {
+                    "key": "Project X",
+                    "value": "high priority",
+                    "source": "memory",
+                    "confidence": 0.9,
+                    "updated_at": "2026-12-24",
+                }
+            ],
+        }
+    )
+
+    assert "Project X: high priority" in captured["prompt"]
+    assert "Summarize Project X" in captured["prompt"]

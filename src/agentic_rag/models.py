@@ -3,7 +3,7 @@
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 
-from agentic_rag.state import Plan, SourceDecision
+from agentic_rag.state import Plan, SourceDecision, WorkerDraft
 
 load_dotenv()
 
@@ -24,10 +24,9 @@ def worker_model(prompt: str) -> SourceDecision:
     return _luna().with_structured_output(SourceDecision).invoke(prompt)
 
 
-def draft_model(prompt: str) -> str | list:
-    """Invoke the draft model with a prompt."""
-    response = _luna().invoke(prompt)
-    return response.content
+def draft_model(prompt: str) -> WorkerDraft:
+    """Invoke the draft model and return a WorkerDraft."""
+    return _luna().with_structured_output(WorkerDraft).invoke(prompt)
 
 
 def judge_model(prompt: str) -> str | list:

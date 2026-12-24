@@ -9,7 +9,7 @@ from langgraph.graph import END
 from langgraph.types import Send
 
 from agentic_rag.models import draft_model, planning_llm, worker_model
-from agentic_rag.state import ParentState, WorkerDraft, WorkerResult, WorkerState
+from agentic_rag.state import MemoryFact, ParentState, WorkerDraft, WorkerResult, WorkerState
 
 MAX_WORKERS = 5
 
@@ -40,22 +40,25 @@ Rules:
 """
 
 
-def _text(content: str | list) -> str:
-    if isinstance(content, str):
-        return content
-    parts: list[str] = []
-    for item in content:
-        if isinstance(item, str):
-            parts.append(item)
-        elif isinstance(item, dict) and item.get("text"):
-            parts.append(str(item["text"]))
-    return "\n".join(parts) if parts else str(content)
+def _format_memory(facts: list[MemoryFact] | None) -> str:
+    if not facts:
+        return "No long-term memory."
+    lines = [
+        f"- {fact['key']}: {fact['value']} (source={fact['source']}, confidence={fact['confidence']})"
+        for fact in facts
+    ]
+    return "\n".join(lines)
 
 
 def llm_planning_node(state: ParentState) -> dict:
     """Decompose the user question into parallel sub-questions."""
     query = state.get("user_query") or ""
-    prompt = f"{PLANNING_SYSTEM_PROMPT}\n\nUser question:\n{query}"
+    memory = _format_memory(state.get("long_term_memory"))
+    prompt = (
+        f"{PLANNING_SYSTEM_PROMPT}\n\n"
+        f"Long-term memory:\n{memory}\n\n"
+        f"User question:\n{query}"
+    )
     plan = planning_llm(prompt)
     sub_questions = list(plan.get("sub_questions") or [])[:MAX_WORKERS]
     plan["sub_questions"] = sub_questions
@@ -141,19 +144,10 @@ def draft_llm(state: WorkerState) -> dict:
         f"Source: {source}\n"
         f"Evidence:\n{snippets}"
     )
-    answer = _text(draft_model(prompt))
-    draft: WorkerDraft = {
-        "worker_id": state["worker_id"],
-        "sub_question": state["sub_question"],
-        "answer": answer,
-        "claims": [
-            {
-                "text": answer,
-                "evidence_ids": [item["evidence_id"] for item in evidence],
-            }
-        ],
-        "insufficient_evidence": not evidence and source != "general_knowledge",
-    }
+    draft: WorkerDraft = draft_model(prompt)
+    draft["worker_id"] = state["worker_id"]
+    draft["sub_question"] = state["sub_question"]
+    answer = draft["answer"]
     result: WorkerResult = {
         "id": state["worker_id"],
         "sub_question": state["sub_question"],
