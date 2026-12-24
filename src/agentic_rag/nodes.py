@@ -38,6 +38,7 @@ Rules:
 - Emit at most 5 sub-questions.
 - Make each sub-question specific enough for one worker to answer.
 - Prefer parallel sub-questions when the user asks for several facts.
+- Use the thread messages as short-term memory for follow-up questions.
 - If judge feedback is present, use it to fix the previous plan.
 """
 
@@ -115,6 +116,40 @@ def _format_memory(facts: list[MemoryFact] | None) -> str:
     return "\n".join(lines)
 
 
+def _format_messages(messages: list | None) -> str:
+    if not messages:
+        return "No prior thread messages."
+    lines: list[str] = []
+    for message in messages[-8:]:
+        role = getattr(message, "type", None) or getattr(message, "role", None)
+        content = getattr(message, "content", None)
+        if role is None and isinstance(message, dict):
+            role = message.get("role") or message.get("type") or "message"
+            content = message.get("content", "")
+        lines.append(f"- {role}: {content}")
+    return "\n".join(lines)
+
+
+def prepare_turn_node(state: ParentState) -> dict:
+    """Start a new turn: keep thread memory, clear the previous run fields."""
+    query = state.get("user_query") or ""
+    update: dict = {
+        "plan": None,
+        "worker_results": {WORKER_RESULTS_RESET: True},
+        "combined_draft": None,
+        "judge_result": None,
+        "judge_feedback": "",
+        "retry_target": "none",
+        "retry_worker_ids": [],
+        "accepted": False,
+        "attempts": 0,
+        "final_answer": None,
+    }
+    if query:
+        update["messages"] = [{"role": "user", "content": query}]
+    return update
+
+
 def llm_planning_node(state: ParentState) -> dict:
     """Load this user's long-term memory, then decompose the question."""
     query = state.get("user_query") or ""
@@ -124,6 +159,7 @@ def llm_planning_node(state: ParentState) -> dict:
     prompt = (
         f"{PLANNING_SYSTEM_PROMPT}\n\n"
         f"User id:\n{user_id or 'unknown'}\n\n"
+        f"Thread messages:\n{_format_messages(state.get('messages'))}\n\n"
         f"Long-term memory:\n{memory}\n\n"
         f"User question:\n{query}\n\n"
         f"Judge feedback:\n{state.get('judge_feedback') or 'None'}"

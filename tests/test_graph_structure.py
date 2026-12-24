@@ -1,6 +1,6 @@
 """Structure tests for planning, fan-out, retrieval skip, and draft nodes."""
 
-from agentic_rag.graph import build_graph
+from agentic_rag.graph import build_graph, thread_config
 from agentic_rag.memory import clear_memory_store, load_memory, save_memory
 from agentic_rag.nodes import fan_out_retry_workers, fan_out_workers, route_after_worker
 
@@ -129,7 +129,8 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
             "accepted": False,
             "attempts": 0,
             "worker_results": {},
-        }
+        },
+        thread_config("thread-1"),
     )
 
     assert set(result["worker_results"]) == {"q1", "q2"}
@@ -199,6 +200,32 @@ def test_planning_prompt_includes_long_term_memory(monkeypatch):
     assert "Other user fact" not in captured["prompt"]
     assert "user-1" in captured["prompt"]
     assert "Summarize Project X" in captured["prompt"]
+
+
+def test_planning_prompt_includes_thread_messages(monkeypatch):
+    captured = {}
+
+    def fake_planning(prompt: str) -> dict:
+        captured["prompt"] = prompt
+        return {"rationale": "follow up", "sub_questions": []}
+
+    monkeypatch.setattr("agentic_rag.nodes.planning_llm", fake_planning)
+    from agentic_rag.nodes import llm_planning_node
+
+    llm_planning_node(
+        {
+            "user_query": "Who owns it?",
+            "user_id": "user-1",
+            "messages": [
+                {"role": "user", "content": "What is Project X?"},
+                {"role": "assistant", "content": "Project X is the migration."},
+            ],
+        }
+    )
+
+    assert "What is Project X?" in captured["prompt"]
+    assert "Project X is the migration." in captured["prompt"]
+    assert "Who owns it?" in captured["prompt"]
 
 
 def test_summarization_prompt_asks_for_memory_facts(monkeypatch):
@@ -475,3 +502,97 @@ def test_retry_stops_at_max_attempts():
     )
     assert rejected["attempts"] == 3
     assert route_after_reject(rejected) == END
+
+
+def test_checkpointer_keeps_thread_messages(monkeypatch):
+    def fake_planning(state):
+        return {
+            "plan": {
+                "rationale": "follow up",
+                "sub_questions": [
+                    {
+                        "id": "q1",
+                        "question": state.get("user_query") or "Question?",
+                        "priority": 1,
+                        "preferred_sources": ["general_knowledge"],
+                    }
+                ],
+            }
+        }
+
+    def fake_worker(state):
+        return {
+            "source_decision": {
+                "worker_id": state["worker_id"],
+                "source": "general_knowledge",
+                "query": state["sub_question"],
+                "filters": {},
+                "top_k": 3,
+            }
+        }
+
+    def fake_draft(prompt: str) -> dict:
+        question = prompt.split("Sub-question: ", 1)[1].splitlines()[0]
+        return {
+            "worker_id": "",
+            "sub_question": question,
+            "answer": f"draft::{question}",
+            "claims": [],
+            "insufficient_evidence": False,
+        }
+
+    def fake_summarizer(prompt: str) -> dict:
+        return {
+            "summary": "thread answer",
+            "claims": [],
+            "citations": [],
+            "missing_sub_questions": [],
+            "memory_facts": [],
+        }
+
+    def fake_judge(prompt: str) -> dict:
+        return {
+            "passed": True,
+            "freshness_ok": True,
+            "correctness_ok": True,
+            "citations_ok": True,
+            "completeness_ok": True,
+            "failed_checks": [],
+            "retry_target": "none",
+            "retry_worker_ids": [],
+            "feedback": "ok",
+        }
+
+    monkeypatch.setattr("agentic_rag.nodes.llm_planning_node", fake_planning)
+    monkeypatch.setattr("agentic_rag.nodes.worker_llm", fake_worker)
+    monkeypatch.setattr("agentic_rag.nodes.draft_model", fake_draft)
+    monkeypatch.setattr("agentic_rag.nodes.summarizer_model", fake_summarizer)
+    monkeypatch.setattr("agentic_rag.nodes.judge_model", fake_judge)
+
+    app = build_graph()
+    first = {
+        "messages": [],
+        "user_query": "What is Project X?",
+        "user_id": "user-1",
+        "thread_id": "thread-keep",
+        "accepted": False,
+        "attempts": 0,
+        "worker_results": {},
+    }
+    app.invoke(first, thread_config("thread-keep"))
+    app.invoke(
+        {**first, "user_query": "Who owns it?"},
+        thread_config("thread-keep"),
+    )
+    saved = app.get_state(thread_config("thread-keep")).values
+    contents = [
+        message["content"] if isinstance(message, dict) else message.content
+        for message in saved["messages"]
+    ]
+    assert "What is Project X?" in contents
+    assert "Who owns it?" in contents
+    assert saved["attempts"] == 0
+    assert saved["accepted"] is True
+
+    other = app.get_state(thread_config("thread-other")).values
+    assert not other
