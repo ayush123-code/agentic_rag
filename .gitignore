@@ -21,7 +21,9 @@ venv/
 htmlcov/
 
 # Local data and indexes
-data/
+data/*
+!data/docs/
+!data/docs/**
 .chroma/
 qdrant_storage/
 
