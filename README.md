@@ -69,6 +69,16 @@ uv run python -m agentic_rag "Summarize Project X" --user-id user-1 --thread-id 
 
 Reuse the same `--thread-id` to keep short-term memory for that conversation.
 
+## Ingest documents into Chroma
+
+The stable job-hunt corpus lives in `data/docs`. After `.env` has `OPENAI_API_KEY`, chunk, embed, and upsert those files:
+
+```powershell
+uv run python -m agentic_rag.ingest
+```
+
+This writes a cosine collection to `CHROMA_PERSIST_DIR` (default `./data/chroma`). Re-running ingest replaces chunks for each `doc_id`.
+
 ## Next
 
-Add live MCP retrieval, embeddings, and a durable checkpointer.
+Add vector retrieval in the worker graph, live MCP retrieval, and a durable checkpointer.
