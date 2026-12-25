@@ -1,4 +1,4 @@
-"""Graph nodes for planning, routing, retrieval stubs, and drafting."""
+"""Graph nodes for planning, routing, retrieval, and drafting."""
 
 from __future__ import annotations
 
@@ -16,9 +16,11 @@ from agentic_rag.models import (
     summarizer_model,
     worker_model,
 )
+from agentic_rag.retrieve import retrieve_vector_index
 from agentic_rag.state import (
     WORKER_RESULTS_RESET,
     CombinedDraft,
+    EvidenceItem,
     FinalAnswer,
     JudgeResult,
     MemoryFact,
@@ -254,11 +256,43 @@ def route_after_worker(
 
 
 def retrieval_node(state: WorkerState) -> dict:
-    """Placeholder fetch. Real MCP and RAG retrieval come later."""
+    """Fetch vector-index evidence, or stub live MCP sources for now."""
     decision = state.get("source_decision") or {}
     source = decision.get("source", "vector_index")
+    query = decision.get("query") or state["sub_question"]
     fetched_at = datetime.now(UTC).isoformat()
-    evidence = [
+    tool_args = {
+        "query": query,
+        "filters": decision.get("filters") or {},
+        "top_k": decision.get("top_k") or 4,
+    }
+
+    if source == "vector_index":
+        try:
+            evidence, status = retrieve_vector_index(
+                worker_id=state["worker_id"],
+                query=query,
+                top_k=int(tool_args["top_k"]),
+                filters=decision.get("filters") or {},
+            )
+            tool_call = {
+                "name": source,
+                "args": tool_args,
+                "worked": status != "error",
+                "fetched_at": fetched_at,
+            }
+            return {"evidence": evidence, "tool_call": tool_call, "status": status}
+        except Exception as exc:  # noqa: BLE001
+            tool_call = {
+                "name": source,
+                "args": tool_args,
+                "worked": False,
+                "error": str(exc),
+                "fetched_at": fetched_at,
+            }
+            return {"evidence": [], "tool_call": tool_call, "status": "error"}
+
+    evidence: list[EvidenceItem] = [
         {
             "evidence_id": f"{state['worker_id']}-stub-1",
             "worker_id": state["worker_id"],
@@ -269,7 +303,7 @@ def retrieval_node(state: WorkerState) -> dict:
     ]
     tool_call = {
         "name": source,
-        "args": {"query": decision.get("query", state["sub_question"])},
+        "args": tool_args,
         "worked": True,
         "fetched_at": fetched_at,
     }
@@ -292,11 +326,14 @@ def draft_llm(state: WorkerState) -> dict:
     draft["worker_id"] = state["worker_id"]
     draft["sub_question"] = state["sub_question"]
     answer = draft["answer"]
+    status = state.get("status") or "ok"
+    if status not in {"ok", "empty", "error"}:
+        status = "ok"
     result: WorkerResult = {
         "id": state["worker_id"],
         "sub_question": state["sub_question"],
         "source": source,
-        "status": "ok",
+        "status": status,
         "response": answer,
         "tool_call": state.get("tool_call")
         or {"name": source, "args": {}, "worked": source == "general_knowledge"},
@@ -305,7 +342,7 @@ def draft_llm(state: WorkerState) -> dict:
     }
     return {
         "draft": draft,
-        "status": "ok",
+        "status": status,
         "worker_results": {state["worker_id"]: result},
     }
 

@@ -79,6 +79,8 @@ uv run python -m agentic_rag.ingest
 
 This writes a cosine collection to `CHROMA_PERSIST_DIR` (default `./data/chroma`). Re-running ingest replaces chunks for each `doc_id`.
 
+Workers that choose `vector_index` search this collection with the sub-question, then pass the matching chunks into the draft as evidence.
+
 ## Next
 
-Add vector retrieval in the worker graph, live MCP retrieval, and a durable checkpointer.
+Add live MCP retrieval and a durable checkpointer.
