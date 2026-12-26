@@ -114,6 +114,12 @@ class JudgeResult(TypedDict):
     feedback: str
 
 
+class EvalJudgeResult(TypedDict):
+    score: float
+    passed: bool
+    feedback: str
+
+
 class FinalAnswer(TypedDict):
     text: str
     citations: list[Citation]

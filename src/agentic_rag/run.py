@@ -14,7 +14,7 @@ def invoke_graph(
     *,
     user_id: str = "local-user",
     thread_id: str = "local-thread",
-    max_attempts: int = 3,
+    max_attempts: int = 2,
     app: Any = None,
 ) -> dict:
     """Run one question through the graph and return the final parent state."""
@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("query", help="User question to answer")
     parser.add_argument("--user-id", default="local-user")
     parser.add_argument("--thread-id", default="local-thread")
-    parser.add_argument("--max-attempts", type=int, default=3)
+    parser.add_argument("--max-attempts", type=int, default=2)
     args = parser.parse_args(argv)
 
     result = invoke_graph(

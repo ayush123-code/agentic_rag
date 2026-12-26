@@ -5,6 +5,7 @@ from langchain.chat_models import init_chat_model
 
 from agentic_rag.state import (
     CombinedDraft,
+    EvalJudgeResult,
     JudgeResult,
     Plan,
     QueryPlan,
@@ -49,3 +50,8 @@ def summarizer_model(prompt: str) -> CombinedDraft:
 def judge_model(prompt: str) -> JudgeResult:
     """Invoke the judge and return a JudgeResult."""
     return _luna().with_structured_output(JudgeResult).invoke(prompt)
+
+
+def eval_judge_model(prompt: str) -> EvalJudgeResult:
+    """Invoke the offline evaluation judge and return an EvalJudgeResult."""
+    return _luna().with_structured_output(EvalJudgeResult).invoke(prompt)

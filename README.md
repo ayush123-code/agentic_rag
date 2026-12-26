@@ -129,7 +129,7 @@ uv run python -m agentic_rag "What job applications did I send in the last two w
 
 The CLI prints JSON with `accepted`, `attempts`, `final_answer`, and `judge_result`. The process exits `0` when the judge accepts the answer.
 
-Reuse the same `--thread-id` to keep short-term memory for that conversation. `--user-id` keys long-term memory facts. `--max-attempts` defaults to `3`.
+Reuse the same `--thread-id` to keep short-term memory for that conversation. `--user-id` keys long-term memory facts. `--max-attempts` defaults to `2`.
 
 Example questions:
 
@@ -151,9 +151,25 @@ src/agentic_rag/
   google_oauth.py   Local Google sign-in
   memory.py         In-process long-term memory
   run.py            CLI
+  eval.py           LangSmith evaluation runner
 data/docs/          Stable profile corpus
-tests/              Graph, ingest, retrieval, and MCP tests
+evals/job_hunt.jsonl
+tests/              Graph, ingest, retrieval, MCP, and eval tests
 ```
+
+## Evaluation
+
+The labeled set lives in `evals/job_hunt.jsonl`. It includes single-source questions and mixed questions that need more than one source.
+
+Upload the dataset, then run the experiment when you are ready:
+
+```powershell
+$env:PYTHONPATH = "src"
+uv run python -m agentic_rag.eval --upload
+uv run python -m agentic_rag.eval --run
+```
+
+Code evaluators score source choice, tool choice, retrieval, fact recall, hallucinations, and citations. A separate structured LLM judge scores answer quality. Do not treat the in-graph judge as the evaluation score.
 
 ## Development
 
@@ -170,4 +186,4 @@ uv run ruff check src tests
 
 ## Next
 
-Add a durable checkpointer, then an eval set for the live job-hunt questions.
+Add a durable checkpointer.

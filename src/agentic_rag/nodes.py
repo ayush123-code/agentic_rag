@@ -34,7 +34,7 @@ from agentic_rag.state import (
 )
 
 MAX_WORKERS = 5
-DEFAULT_MAX_ATTEMPTS = 3
+DEFAULT_MAX_ATTEMPTS = 2
 
 PLANNING_SYSTEM_PROMPT = """You are the planning LLM for an agentic RAG system.
 Read the user question and break it into independent sub-questions based on intent.
