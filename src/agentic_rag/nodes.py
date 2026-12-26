@@ -8,12 +8,13 @@ from typing import Literal
 from langgraph.graph import END
 from langgraph.types import Send
 
-from agentic_rag.mcp import MCP_SOURCES, fetch_mcp
+from agentic_rag.mcp import MCP_SOURCES, READ_TOOLS, fetch_mcp, list_mcp_tools
 from agentic_rag.memory import load_memory, merge_memory, save_memory
 from agentic_rag.models import (
     draft_model,
     judge_model,
     planning_llm,
+    query_planner_model,
     summarizer_model,
     worker_model,
 )
@@ -26,6 +27,7 @@ from agentic_rag.state import (
     JudgeResult,
     MemoryFact,
     ParentState,
+    QueryPlan,
     WorkerDraft,
     WorkerResult,
     WorkerState,
@@ -47,11 +49,15 @@ Rules:
 
 WORKER_SYSTEM_PROMPT = """You are a worker LLM for a job-hunt assistant.
 For the given sub-question, decide where the answer should come from:
-- gmail for live recruiter email
+- gmail for live recruiter email and sent job applications
 - calendar for live interview times and deadlines
 - vector_index for indexed skills, preferences, resume, and experience
 - general_knowledge when no retrieval is needed
 Choose exactly one source. Do not fetch data. Only choose the source and write the search query.
+Query rules:
+- gmail: write Gmail search syntax, not a sentence. Example: in:sent newer_than:21d application
+- calendar: write 1-3 keywords only. Example: interview
+- vector_index: write a short retrieval query
 If judge feedback is present, use it to correct the previous source choice.
 """
 
@@ -61,7 +67,8 @@ Rules:
 - Use the evidence snippets when they are present.
 - If the worker chose general knowledge and there is no evidence, answer from general knowledge.
 - Do not invent project facts that are not in the evidence.
-- Keep the draft concise and specific to the sub-question.
+- Keep the draft specific to the sub-question.
+- If the question asks to list emails, applications, or events, include every matching item with its date, title, and recipient when those fields are in the evidence.
 """
 
 SUMMARIZATION_SYSTEM_PROMPT = """You are the summarization LLM for an agentic RAG system.
@@ -70,6 +77,8 @@ Rules:
 - Use only the worker drafts, claims, and evidence provided.
 - Cover every sub-question that has a usable draft.
 - List any sub-question that is missing or unanswered.
+- If the user asks to list emails, applications, or events, include every matching item with its date, title, and recipient when those fields are in the evidence.
+- If a worker draft already lists those items, keep that list in the summary. Do not replace the list with only a count.
 - Attach citations for claims that come from evidence.
 - Do not invent project facts that are not in the worker results.
 - Also emit memory_facts: durable facts worth keeping for this user.
@@ -78,6 +87,19 @@ Rules:
 - Skip one-off details that only answer the current question.
 - If nothing is durable, return an empty memory_facts list.
 - If judge feedback is present, use it to fix the previous draft.
+"""
+
+QUERY_PLANNER_SYSTEM_PROMPT = """You are the query planner for a job-hunt assistant.
+Choose one read-only MCP tool and fill only that tool's arguments.
+Rules:
+- Use only the listed tools and argument names.
+- Gmail search_threads.query must use Gmail search syntax, not a sentence.
+- Gmail date filters must use day units such as newer_than:14d or newer_than:21d.
+- Calendar list_events is for today, tomorrow, this week, or another time window.
+- Calendar list_events startTime and endTime must be local ISO timestamps without Z.
+- Calendar search_events is for topic or keyword search such as interview.
+- Set pageSize from the requested result count when the tool supports it.
+- If judge feedback is present, use it to fix the previous tool call.
 """
 
 JUDGE_SYSTEM_PROMPT = """You are the judge LLM for an agentic RAG system.
@@ -249,12 +271,64 @@ def worker_llm(state: WorkerState) -> dict:
 
 def route_after_worker(
     state: WorkerState,
-) -> Literal["retrieval_node", "draft_llm"]:
-    """Skip retrieval when the worker chose general knowledge."""
+) -> Literal["query_planner_llm", "retrieval_node", "draft_llm"]:
+    """Send Gmail and Calendar through the query planner before retrieval."""
     source = (state.get("source_decision") or {}).get("source")
     if source == "general_knowledge":
         return "draft_llm"
+    if source in MCP_SOURCES:
+        return "query_planner_llm"
     return "retrieval_node"
+
+
+def _format_tool_schemas(tools: list[dict]) -> str:
+    if not tools:
+        return "No MCP tools available."
+    lines: list[str] = []
+    for tool in tools:
+        arguments = tool.get("arguments") or {}
+        arg_text = ", ".join(f"{name}:{kind}" for name, kind in arguments.items()) or "none"
+        description = tool.get("description") or ""
+        lines.append(f"- {tool.get('name')}: {arg_text}. {description}".strip())
+    return "\n".join(lines)
+
+
+def query_planner_llm(state: WorkerState) -> dict:
+    """Choose the MCP tool and structured arguments for Gmail or Calendar."""
+    decision = state.get("source_decision") or {}
+    source = decision.get("source", "")
+    fetched_at = datetime.now(UTC).isoformat()
+    try:
+        tools = list_mcp_tools(source)
+        prompt = (
+            f"{QUERY_PLANNER_SYSTEM_PROMPT}\n\n"
+            f"Current UTC time: {fetched_at}\n"
+            f"Source: {source}\n"
+            f"Sub-question: {state['sub_question']}\n"
+            f"Worker query hint: {decision.get('query') or state['sub_question']}\n"
+            f"Requested result count: {decision.get('top_k') or 10}\n"
+            f"Allowed tools:\n{_format_tool_schemas(tools)}\n\n"
+            f"Judge feedback:\n{state.get('retry_feedback') or 'None'}"
+        )
+        plan: QueryPlan = query_planner_model(prompt)
+        tool_name = plan.get("tool_name") or ""
+        allowed = READ_TOOLS.get(source, ())
+        available = {tool.get("name") for tool in tools}
+        if tool_name not in available or (allowed and tool_name not in allowed):
+            raise ValueError(f"{tool_name} is not an allowed {source} read tool")
+        return {"query_plan": plan}
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "query_plan": None,
+            "status": "error",
+            "tool_call": {
+                "name": source or "mcp",
+                "args": {},
+                "worked": False,
+                "error": str(exc),
+                "fetched_at": fetched_at,
+            },
+        }
 
 
 def retrieval_node(state: WorkerState) -> dict:
@@ -266,7 +340,7 @@ def retrieval_node(state: WorkerState) -> dict:
     tool_args = {
         "query": query,
         "filters": decision.get("filters") or {},
-        "top_k": decision.get("top_k") or 4,
+        "top_k": decision.get("top_k") or 10,
     }
 
     if source == "vector_index":
@@ -296,11 +370,17 @@ def retrieval_node(state: WorkerState) -> dict:
 
     if source in MCP_SOURCES:
         try:
+            plan = state.get("query_plan") or {}
+            tool_name = plan.get("tool_name")
+            if not tool_name:
+                raise RuntimeError(
+                    (state.get("tool_call") or {}).get("error") or "query planner did not return a tool"
+                )
             fetched = fetch_mcp(
                 source,
                 worker_id=state["worker_id"],
-                query=query,
-                filters=decision.get("filters") or {},
+                tool_name=tool_name,
+                arguments=plan.get("arguments"),
                 top_k=int(tool_args["top_k"]),
             )
             tool_call = {
@@ -347,10 +427,22 @@ def retrieval_node(state: WorkerState) -> dict:
     return {"evidence": evidence, "tool_call": tool_call, "status": "ok"}
 
 
+def _format_evidence_item(item: EvidenceItem) -> str:
+    """Format one evidence row with title, date, and snippet."""
+    parts = [
+        item.get("evidence_id") or "",
+        item.get("source") or "",
+        item.get("title") or "",
+        item.get("source_updated_at") or "",
+        item.get("snippet") or "",
+    ]
+    return " | ".join(part for part in parts if part)
+
+
 def draft_llm(state: WorkerState) -> dict:
     """Write a draft from the sub-question and any retrieved evidence."""
     evidence = state.get("evidence") or []
-    snippets = "\n".join(item["snippet"] for item in evidence) or "No retrieved evidence."
+    snippets = "\n".join(_format_evidence_item(item) for item in evidence) or "No retrieved evidence."
     decision = state.get("source_decision") or {}
     source = decision.get("source", "general_knowledge")
     prompt = (
@@ -392,8 +484,7 @@ def _format_worker_results(results: dict[str, WorkerResult] | None) -> str:
         draft = result.get("draft") or {}
         evidence_lines = [
             (
-                f"  - {item['evidence_id']} | {item['source']} | "
-                f"{item['fetched_at']} | {item['snippet']}"
+                f"  - {_format_evidence_item(item)} | fetched_at={item['fetched_at']}"
             )
             for item in result.get("evidence") or []
         ] or ["  - none"]

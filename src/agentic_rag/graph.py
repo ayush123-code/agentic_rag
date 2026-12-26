@@ -16,10 +16,12 @@ def build_worker_graph():
     """Build one worker branch: choose source, maybe retrieve, then draft."""
     worker = StateGraph(WorkerState)
     worker.add_node("worker_llm", nodes.worker_llm)
+    worker.add_node("query_planner_llm", nodes.query_planner_llm)
     worker.add_node("retrieval_node", nodes.retrieval_node)
     worker.add_node("draft_llm", nodes.draft_llm)
     worker.add_edge(START, "worker_llm")
     worker.add_conditional_edges("worker_llm", nodes.route_after_worker)
+    worker.add_edge("query_planner_llm", "retrieval_node")
     worker.add_edge("retrieval_node", "draft_llm")
     worker.add_edge("draft_llm", END)
     return worker.compile()

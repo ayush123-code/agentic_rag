@@ -32,6 +32,16 @@ def test_indexed_source_goes_to_retrieval():
     assert route == "retrieval_node"
 
 
+def test_gmail_source_goes_to_query_planner():
+    route = route_after_worker({"source_decision": {"source": "gmail"}})
+    assert route == "query_planner_llm"
+
+
+def test_calendar_source_goes_to_query_planner():
+    route = route_after_worker({"source_decision": {"source": "calendar"}})
+    assert route == "query_planner_llm"
+
+
 def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
     def fake_planning(state):
         return {
@@ -134,8 +144,17 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
             "fetched_at": "2026-12-25T00:00:00+00:00",
         }
 
+    def fake_query_planner(state):
+        return {
+            "query_plan": {
+                "tool_name": "search_threads",
+                "arguments": {"query": "Acme recruiter", "pageSize": 3},
+            }
+        }
+
     monkeypatch.setattr("agentic_rag.nodes.llm_planning_node", fake_planning)
     monkeypatch.setattr("agentic_rag.nodes.worker_llm", fake_worker)
+    monkeypatch.setattr("agentic_rag.nodes.query_planner_llm", fake_query_planner)
     monkeypatch.setattr("agentic_rag.nodes.draft_model", fake_draft)
     monkeypatch.setattr("agentic_rag.nodes.summarizer_model", fake_summarizer)
     monkeypatch.setattr("agentic_rag.nodes.judge_model", fake_judge)

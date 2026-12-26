@@ -124,13 +124,14 @@ def test_retrieval_node_searches_vector_index(monkeypatch):
 def test_retrieval_node_fetches_gmail_evidence(monkeypatch):
     def fake_fetch(source: str, **kwargs):
         assert source == "gmail"
-        assert kwargs["query"] == "Acme reply"
+        assert kwargs["tool_name"] == "search_threads"
+        assert kwargs["arguments"] == {"query": "from:acme", "pageSize": 3}
         return {
             "source": "gmail",
             "url": "http://localhost:8000/mcp",
-            "tool_name": "search_mail",
-            "tools": ["search_mail"],
-            "args": {"query": "Acme reply"},
+            "tool_name": "search_threads",
+            "tools": ["search_threads"],
+            "args": {"query": "from:acme", "pageSize": 3},
             "evidence": [
                 {
                     "evidence_id": "gmail:m1",
@@ -156,11 +157,15 @@ def test_retrieval_node_fetches_gmail_evidence(monkeypatch):
                 "filters": {},
                 "top_k": 3,
             },
+            "query_plan": {
+                "tool_name": "search_threads",
+                "arguments": {"query": "from:acme", "pageSize": 3},
+            },
         }
     )
     assert result["status"] == "ok"
     assert result["evidence"][0]["evidence_id"] == "gmail:m1"
-    assert result["tool_call"]["name"] == "search_mail"
+    assert result["tool_call"]["name"] == "search_threads"
     assert result["tool_call"]["worked"] is True
 
 
@@ -176,6 +181,10 @@ def test_retrieval_node_marks_missing_mcp_url(monkeypatch):
                 "query": "Acme reply",
                 "filters": {},
                 "top_k": 3,
+            },
+            "query_plan": {
+                "tool_name": "search_threads",
+                "arguments": {"query": "from:acme", "pageSize": 3},
             },
         }
     )

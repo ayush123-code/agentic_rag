@@ -22,28 +22,12 @@ MCP_URL_ENV = {
     "gmail": "GMAIL_MCP_URL",
     "calendar": "CALENDAR_MCP_URL",
 }
-PREFERRED_TOOLS = {
-    "gmail": (
-        "search_threads",
-        "search_mail",
-        "search_emails",
-        "gmail_search",
-        "list_messages",
-        "search",
-        "list",
-    ),
-    "calendar": (
-        "search_events",
-        "list_events",
-        "calendar_search",
-        "search",
-        "list",
-    ),
-}
-SEARCH_HINTS = ("search", "list", "query", "find", "get")
-QUERY_KEYS = ("query", "q", "search", "text", "keyword", "keywords")
-LIMIT_KEYS = ("top_k", "limit", "max_results", "maxResults", "page_size", "pageSize")
 SNIPPET_LIMIT = 1200
+RECORD_KEYS = ("id", "snippet", "subject", "summary", "title", "messages", "description")
+READ_TOOLS = {
+    "gmail": ("search_threads", "get_thread", "get_message"),
+    "calendar": ("list_events", "search_events", "get_event", "list_calendars"),
+}
 
 
 def mcp_url(source: str) -> str:
@@ -84,48 +68,36 @@ def tool_properties(tool: BaseTool) -> dict[str, Any]:
     return args if isinstance(args, dict) else {}
 
 
-def choose_tool(tools: list[BaseTool], source: str) -> BaseTool:
-    """Pick the search or list tool for this live source."""
-    if not tools:
-        raise ValueError(f"{source} MCP server exposed no tools")
-    by_name = {tool.name: tool for tool in tools}
-    for name in PREFERRED_TOOLS.get(source, ()):
-        if name in by_name:
-            return by_name[name]
-    for tool in tools:
-        lowered = tool.name.lower()
-        if any(hint in lowered for hint in SEARCH_HINTS):
-            return tool
-    return tools[0]
-
-
-def build_tool_args(
-    tool: BaseTool,
-    *,
-    query: str,
-    filters: dict[str, Any] | None,
-    top_k: int,
-) -> dict[str, Any]:
-    """Map the worker query, filters, and top_k onto the tool schema."""
+def tool_schema_summary(tool: BaseTool) -> dict[str, Any]:
+    """Return a compact schema summary for the query planner."""
     properties = tool_properties(tool)
-    args: dict[str, Any] = {}
-    for key in QUERY_KEYS:
-        if key in properties:
-            args[key] = query
-            break
-    if "filters" in properties:
-        args["filters"] = filters or {}
-    else:
-        for key, value in (filters or {}).items():
-            if value is not None and key in properties:
-                args[key] = value
-    for key in LIMIT_KEYS:
-        if key in properties:
-            args[key] = top_k
-            break
-    if not args:
-        args["query"] = query
-    return args
+    return {
+        "name": tool.name,
+        "description": (tool.description or "").strip(),
+        "arguments": {
+            key: (value.get("type") if isinstance(value, dict) else "unknown")
+            for key, value in properties.items()
+        },
+    }
+
+
+def read_tools(tools: list[BaseTool], source: str) -> list[BaseTool]:
+    """Keep the read/search tools the query planner is allowed to call."""
+    allowed = set(READ_TOOLS.get(source, ()))
+    selected = [tool for tool in tools if tool.name in allowed]
+    return selected or tools
+
+
+def sanitize_tool_args(tool: BaseTool, arguments: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep only arguments that exist on the chosen MCP tool schema."""
+    properties = tool_properties(tool)
+    cleaned: dict[str, Any] = {}
+    for key, value in (arguments or {}).items():
+        if value is None:
+            continue
+        if not properties or key in properties:
+            cleaned[key] = value
+    return cleaned
 
 
 def _as_text(value: Any) -> str:
@@ -170,17 +142,26 @@ def _records_from_payload(payload: Any) -> list[Any]:
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
+        if not payload:
+            return []
         for key in ("messages", "threads", "events", "items", "results", "documents", "data"):
             value = payload.get(key)
             if isinstance(value, list):
                 return value
-        return [payload]
+        if any(key in payload for key in RECORD_KEYS):
+            return [payload]
+        return []
     return [payload]
 
 
 def _record_field(record: dict[str, Any], *keys: str) -> str | None:
     for key in keys:
         value = record.get(key)
+        if isinstance(value, dict):
+            nested = value.get("dateTime") or value.get("date")
+            if nested:
+                return str(nested)
+            continue
         if value:
             return str(value)
     return None
@@ -211,6 +192,9 @@ def evidence_from_result(
                 or _record_field(first_message, "snippet", "plaintextBody", "subject")
                 or _as_text(record)
             )
+            recipients = record.get("toRecipients") or first_message.get("toRecipients")
+            if isinstance(recipients, list) and recipients:
+                snippet = f"To: {', '.join(str(item) for item in recipients)}. {snippet}"
             evidence_id = _record_field(record, "id", "message_id", "event_id", "uid") or (
                 f"{source}-{index + 1}"
             )
@@ -230,7 +214,7 @@ def evidence_from_result(
             uri = None
             updated = None
         snippet = snippet.strip()
-        if not snippet:
+        if not snippet or snippet in {"{}", "[]"}:
             continue
         evidence.append(
             {
@@ -247,21 +231,37 @@ def evidence_from_result(
     return evidence
 
 
+async def list_mcp_tools_async(source: str) -> list[dict[str, Any]]:
+    """Connect to one MCP source and return read-tool schema summaries."""
+    client = mcp_client(source)
+    async with client.session(source) as session:
+        tools = read_tools(await load_mcp_tools(session, server_name=source), source)
+        return [tool_schema_summary(tool) for tool in tools]
+
+
+def list_mcp_tools(source: str) -> list[dict[str, Any]]:
+    """Synchronously list read-tool schemas for the query planner."""
+    return asyncio.run(list_mcp_tools_async(source))
+
+
 async def fetch_mcp_async(
     source: str,
     *,
     worker_id: str,
-    query: str,
-    filters: dict[str, Any] | None = None,
+    tool_name: str,
+    arguments: dict[str, Any] | None = None,
     top_k: int = 4,
 ) -> dict[str, Any]:
-    """Connect to one MCP source, call its search tool, and map evidence."""
+    """Connect to one MCP source, call the planned tool, and map evidence."""
     fetched_at = datetime.now(UTC).isoformat()
     client = mcp_client(source)
     async with client.session(source) as session:
         tools = await load_mcp_tools(session, server_name=source)
-        tool = choose_tool(tools, source)
-        args = build_tool_args(tool, query=query, filters=filters, top_k=top_k)
+        by_name = {tool.name: tool for tool in tools}
+        tool = by_name.get(tool_name)
+        if tool is None:
+            raise ValueError(f"{source} MCP server has no tool named {tool_name}")
+        args = sanitize_tool_args(tool, arguments)
         raw = await tool.ainvoke(args)
         evidence = evidence_from_result(
             raw,
@@ -286,8 +286,8 @@ def fetch_mcp(
     source: str,
     *,
     worker_id: str,
-    query: str,
-    filters: dict[str, Any] | None = None,
+    tool_name: str,
+    arguments: dict[str, Any] | None = None,
     top_k: int = 4,
 ) -> dict[str, Any]:
     """Synchronously fetch live MCP evidence for retrieval_node."""
@@ -295,8 +295,8 @@ def fetch_mcp(
         fetch_mcp_async(
             source,
             worker_id=worker_id,
-            query=query,
-            filters=filters,
+            tool_name=tool_name,
+            arguments=arguments,
             top_k=top_k,
         )
     )

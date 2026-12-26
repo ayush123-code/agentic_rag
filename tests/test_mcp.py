@@ -3,11 +3,10 @@
 from types import SimpleNamespace
 
 from agentic_rag.mcp import (
-    build_tool_args,
-    choose_tool,
     connection_config,
     evidence_from_result,
     mcp_url,
+    sanitize_tool_args,
 )
 
 
@@ -29,15 +28,6 @@ def test_connection_config_uses_http_transport(monkeypatch):
     }
 
 
-def test_choose_tool_prefers_gmail_search():
-    tools = [
-        SimpleNamespace(name="send_mail"),
-        SimpleNamespace(name="search_mail"),
-        SimpleNamespace(name="search_threads"),
-    ]
-    assert choose_tool(tools, "gmail").name == "search_threads"
-
-
 def test_connection_config_adds_google_bearer_header(monkeypatch):
     monkeypatch.setenv("GMAIL_MCP_URL", "https://gmailmcp.googleapis.com/mcp/v1")
     monkeypatch.setattr("agentic_rag.google_oauth.get_access_token", lambda: "token-123")
@@ -46,26 +36,6 @@ def test_connection_config_adds_google_bearer_header(monkeypatch):
         "url": "https://gmailmcp.googleapis.com/mcp/v1",
         "headers": {"Authorization": "Bearer token-123"},
     }
-
-
-def test_build_tool_args_maps_query_filters_and_limit():
-    tool = SimpleNamespace(
-        args_schema={
-            "properties": {
-                "query": {"type": "string"},
-                "from": {"type": "string"},
-                "limit": {"type": "integer"},
-            }
-        },
-        args={},
-    )
-    args = build_tool_args(
-        tool,
-        query="Acme recruiter",
-        filters={"from": "jobs@acme.com"},
-        top_k=3,
-    )
-    assert args == {"query": "Acme recruiter", "from": "jobs@acme.com", "limit": 3}
 
 
 def test_evidence_from_result_maps_messages():
@@ -113,3 +83,56 @@ def test_evidence_from_result_maps_gmail_threads():
     assert evidence[0]["title"] == "Interview"
     assert "Tuesday" in evidence[0]["snippet"]
     assert evidence[0]["uri"] == "https://mail.google.com/t1"
+    assert evidence[0]["source_updated_at"] == "2026-12-20T10:00:00Z"
+
+
+def test_evidence_from_result_empty_object_is_empty():
+    raw = [{"type": "text", "text": "{}"}]
+    evidence = evidence_from_result(
+        raw,
+        worker_id="q1",
+        source="gmail",
+        fetched_at="2026-12-25T00:00:00+00:00",
+        top_k=4,
+    )
+    assert evidence == []
+
+
+def test_evidence_from_result_empty_threads_is_empty():
+    raw = [{"type": "text", "text": '{"threads":[]}'}]
+    evidence = evidence_from_result(
+        raw,
+        worker_id="q1",
+        source="gmail",
+        fetched_at="2026-12-25T00:00:00+00:00",
+        top_k=4,
+    )
+    assert evidence == []
+
+
+def test_sanitize_tool_args_keeps_schema_fields_only():
+    tool = SimpleNamespace(
+        args_schema={
+            "properties": {
+                "startTime": {"type": "string"},
+                "endTime": {"type": "string"},
+                "pageSize": {"type": "integer"},
+            }
+        },
+        args={},
+    )
+    args = sanitize_tool_args(
+        tool,
+        {
+            "startTime": "2026-12-27T00:00:00",
+            "endTime": "2026-12-28T00:00:00",
+            "pageSize": 10,
+            "query": "tomorrow events",
+            "unused": None,
+        },
+    )
+    assert args == {
+        "startTime": "2026-12-27T00:00:00",
+        "endTime": "2026-12-28T00:00:00",
+        "pageSize": 10,
+    }

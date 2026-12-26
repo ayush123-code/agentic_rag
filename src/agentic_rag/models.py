@@ -3,7 +3,14 @@
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 
-from agentic_rag.state import CombinedDraft, JudgeResult, Plan, SourceDecision, WorkerDraft
+from agentic_rag.state import (
+    CombinedDraft,
+    JudgeResult,
+    Plan,
+    QueryPlan,
+    SourceDecision,
+    WorkerDraft,
+)
 
 load_dotenv()
 
@@ -11,7 +18,7 @@ LUNA_MODEL = "openai:gpt-6-luna"
 
 
 def _luna():
-    return init_chat_model(LUNA_MODEL, use_responses_api=True, temperature=0)
+    return init_chat_model(LUNA_MODEL, use_responses_api=True)
 
 
 def planning_llm(prompt: str) -> Plan:
@@ -22,6 +29,11 @@ def planning_llm(prompt: str) -> Plan:
 def worker_model(prompt: str) -> SourceDecision:
     """Invoke the worker and return a SourceDecision."""
     return _luna().with_structured_output(SourceDecision).invoke(prompt)
+
+
+def query_planner_model(prompt: str) -> QueryPlan:
+    """Invoke the query planner and return a QueryPlan."""
+    return _luna().with_structured_output(QueryPlan).invoke(prompt)
 
 
 def draft_model(prompt: str) -> WorkerDraft:

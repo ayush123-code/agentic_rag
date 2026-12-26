@@ -38,6 +38,11 @@ class SourceDecision(TypedDict):
     top_k: int
 
 
+class QueryPlan(TypedDict):
+    tool_name: str
+    arguments: dict[str, str | int | bool | list[str] | None]
+
+
 class ToolCall(TypedDict):
     name: str
     args: dict
@@ -160,6 +165,7 @@ class WorkerState(TypedDict):
     sub_question: str
     message_worker: Annotated[list[AnyMessage], add_messages]
     source_decision: NotRequired[SourceDecision | None]
+    query_plan: NotRequired[QueryPlan | None]
     tool_call: NotRequired[ToolCall | None]
     evidence: NotRequired[list[EvidenceItem]]
     draft: NotRequired[WorkerDraft | None]
