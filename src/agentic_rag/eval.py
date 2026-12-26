@@ -36,6 +36,24 @@ def load_examples(path: Path | None = None) -> list[dict[str, Any]]:
     return examples
 
 
+def langsmith_examples(path: Path | None = None) -> list[dict[str, Any]]:
+    """Convert local examples into LangSmith uploads with UUID-safe fields."""
+    uploaded: list[dict[str, Any]] = []
+    for example in load_examples(path):
+        metadata = dict(example.get("metadata") or {})
+        example_id = example.get("id")
+        if example_id:
+            metadata["example_id"] = example_id
+        uploaded.append(
+            {
+                "inputs": example.get("inputs") or {},
+                "reference_outputs": example.get("reference_outputs") or {},
+                "metadata": metadata,
+            }
+        )
+    return uploaded
+
+
 def run_job_hunt(inputs: dict[str, Any]) -> dict[str, Any]:
     """Run one evaluation question through the graph and return scored fields."""
     question = str(inputs.get("question") or "")
@@ -203,7 +221,7 @@ def upload_dataset(
             dataset_name=dataset_name,
             description="Job-hunt assistant questions with expected sources and facts.",
         )
-    client.create_examples(dataset_id=dataset.id, examples=load_examples(path))
+    client.create_examples(dataset_id=dataset.id, examples=langsmith_examples(path))
     return dataset.name
 
 

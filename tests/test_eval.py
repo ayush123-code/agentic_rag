@@ -4,6 +4,7 @@ from agentic_rag.eval import (
     citation_validity,
     fact_recall,
     hallucination_check,
+    langsmith_examples,
     load_examples,
     retrieval_hit,
     source_accuracy,
@@ -26,6 +27,9 @@ def test_eval_dataset_includes_multi_source_questions():
     assert examples
     assert len(multi) >= 3
     assert all(example["inputs"]["question"] for example in examples)
+    uploaded = langsmith_examples()
+    assert all("id" not in example for example in uploaded)
+    assert uploaded[0]["metadata"]["example_id"] == examples[0]["id"]
 
 
 def test_source_accuracy_requires_every_expected_source():

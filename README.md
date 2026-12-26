@@ -171,6 +171,32 @@ uv run python -m agentic_rag.eval --run
 
 Code evaluators score source choice, tool choice, retrieval, fact recall, hallucinations, and citations. A separate structured LLM judge scores answer quality. Do not treat the in-graph judge as the evaluation score.
 
+### Baseline results
+
+Experiment `job-hunt-baseline-f13e56d9` ran all 12 examples with no runtime errors.
+
+| Metric | Score |
+| --- | --- |
+| Source accuracy | 1.00 |
+| Tool accuracy | 1.00 |
+| Retrieval hit | 1.00 |
+| No hallucination | 1.00 |
+| Fact recall | 0.89 |
+| Citation validity | 0.83 |
+| LLM answer quality | 0.83 |
+| Latency | p50 22s, p99 51s |
+
+10 of 12 examples produced an accepted answer. Routing, tool choice, and retrieval passed on every example, including the mixed-source questions.
+
+Two examples retrieved evidence but ended with no final answer after the 2-attempt judge cap:
+
+- `multi-apps-and-skills`
+- `gmail-recruiter-mail`
+
+`gmail-sent-apps-14d` scored 0.67 on fact recall because the gold label expected `2026-12-21` and the answer used `Dec. 21, 2026`. The LLM judge still scored that answer 1.0.
+
+The current baseline is strong on retrieval and weaker on rejected-answer handling. When the judge rejects the last attempt, the CLI and eval target currently have no `final_answer` to score.
+
 ## Development
 
 ```powershell
