@@ -33,8 +33,19 @@ def test_choose_tool_prefers_gmail_search():
     tools = [
         SimpleNamespace(name="send_mail"),
         SimpleNamespace(name="search_mail"),
+        SimpleNamespace(name="search_threads"),
     ]
-    assert choose_tool(tools, "gmail").name == "search_mail"
+    assert choose_tool(tools, "gmail").name == "search_threads"
+
+
+def test_connection_config_adds_google_bearer_header(monkeypatch):
+    monkeypatch.setenv("GMAIL_MCP_URL", "https://gmailmcp.googleapis.com/mcp/v1")
+    monkeypatch.setattr("agentic_rag.google_oauth.get_access_token", lambda: "token-123")
+    assert connection_config("gmail") == {
+        "transport": "http",
+        "url": "https://gmailmcp.googleapis.com/mcp/v1",
+        "headers": {"Authorization": "Bearer token-123"},
+    }
 
 
 def test_build_tool_args_maps_query_filters_and_limit():
@@ -78,3 +89,27 @@ def test_evidence_from_result_maps_messages():
     assert evidence[0]["title"] == "Interview"
     assert "Tuesday" in evidence[0]["snippet"]
     assert evidence[0]["source"] == "gmail"
+
+
+def test_evidence_from_result_maps_gmail_threads():
+    raw = [
+        {
+            "type": "text",
+            "text": (
+                '{"threads":[{"id":"t1","viewUrl":"https://mail.google.com/t1",'
+                '"messages":[{"id":"m1","subject":"Interview","snippet":"Can you talk Tuesday?",'
+                '"date":"2026-12-20T10:00:00Z"}]}]}'
+            ),
+        }
+    ]
+    evidence = evidence_from_result(
+        raw,
+        worker_id="q1",
+        source="gmail",
+        fetched_at="2026-12-25T00:00:00+00:00",
+        top_k=4,
+    )
+    assert evidence[0]["evidence_id"] == "gmail:t1"
+    assert evidence[0]["title"] == "Interview"
+    assert "Tuesday" in evidence[0]["snippet"]
+    assert evidence[0]["uri"] == "https://mail.google.com/t1"

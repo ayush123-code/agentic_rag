@@ -83,14 +83,23 @@ Workers that choose `vector_index` search this collection with the sub-question,
 
 ## MCP connections
 
-Set the live source URLs in `.env`:
+Set the live source URLs and Google OAuth client in `.env`:
 
 ```powershell
-GMAIL_MCP_URL=
-CALENDAR_MCP_URL=
+GMAIL_MCP_URL=https://gmailmcp.googleapis.com/mcp/v1
+CALENDAR_MCP_URL=https://calendarmcp.googleapis.com/mcp/v1
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_OAUTH_REDIRECT_URI=http://localhost:8765/
 ```
 
-When a worker chooses `gmail` or `calendar`, `retrieval_node` opens that MCP connection, calls the source search tool with the query and filters, and maps the returned messages or events to evidence. Live MCP results are not written into Chroma.
+In Google Cloud, add `http://localhost:8765/` as an authorized redirect URI on the OAuth client, enable the Gmail and Calendar MCP APIs, then sign in once:
+
+```powershell
+uv run python -m agentic_rag.google_oauth
+```
+
+When a worker chooses `gmail` or `calendar`, `retrieval_node` opens that MCP connection with the Google access token, calls the source search tool with the query and filters, and maps the returned messages or events to evidence. Live MCP results are not written into Chroma.
 
 ## Next
 

@@ -24,6 +24,7 @@ MCP_URL_ENV = {
 }
 PREFERRED_TOOLS = {
     "gmail": (
+        "search_threads",
         "search_mail",
         "search_emails",
         "gmail_search",
@@ -56,9 +57,15 @@ def mcp_url(source: str) -> str:
     return url
 
 
-def connection_config(source: str) -> dict[str, str]:
+def connection_config(source: str) -> dict[str, Any]:
     """Build a streamable HTTP MCP connection for one source."""
-    return {"transport": "http", "url": mcp_url(source)}
+    url = mcp_url(source)
+    config: dict[str, Any] = {"transport": "http", "url": url}
+    if "googleapis.com" in url:
+        from agentic_rag.google_oauth import get_access_token
+
+        config["headers"] = {"Authorization": f"Bearer {get_access_token()}"}
+    return config
 
 
 def mcp_client(source: str) -> MultiServerMCPClient:
@@ -163,7 +170,7 @@ def _records_from_payload(payload: Any) -> list[Any]:
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
-        for key in ("messages", "events", "items", "results", "documents", "data"):
+        for key in ("messages", "threads", "events", "items", "results", "documents", "data"):
             value = payload.get(key)
             if isinstance(value, list):
                 return value
@@ -193,17 +200,29 @@ def evidence_from_result(
     evidence: list[EvidenceItem] = []
     for index, record in enumerate(records):
         if isinstance(record, dict):
-            snippet = _record_field(
-                record, "snippet", "body", "text", "description", "summary", "content"
-            ) or _as_text(record)
+            nested = record.get("messages")
+            first_message = {}
+            if isinstance(nested, list) and nested and isinstance(nested[0], dict):
+                first_message = nested[0]
+            snippet = (
+                _record_field(
+                    record, "snippet", "body", "text", "description", "summary", "content"
+                )
+                or _record_field(first_message, "snippet", "plaintextBody", "subject")
+                or _as_text(record)
+            )
             evidence_id = _record_field(record, "id", "message_id", "event_id", "uid") or (
                 f"{source}-{index + 1}"
             )
-            title = _record_field(record, "title", "subject", "summary", "name")
-            uri = _record_field(record, "uri", "url", "htmlLink", "link")
+            title = _record_field(record, "title", "subject", "summary", "name") or _record_field(
+                first_message, "subject", "title"
+            )
+            uri = _record_field(record, "uri", "url", "htmlLink", "link", "viewUrl") or _record_field(
+                first_message, "viewUrl", "uri", "url"
+            )
             updated = _record_field(
                 record, "source_updated_at", "updated_at", "date", "start", "updated"
-            )
+            ) or _record_field(first_message, "date", "updated")
         else:
             snippet = _as_text(record)
             evidence_id = f"{source}-{index + 1}"
