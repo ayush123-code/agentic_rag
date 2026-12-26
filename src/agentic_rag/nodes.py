@@ -8,6 +8,7 @@ from typing import Literal
 from langgraph.graph import END
 from langgraph.types import Send
 
+from agentic_rag.mcp import MCP_SOURCES, fetch_mcp
 from agentic_rag.memory import load_memory, merge_memory, save_memory
 from agentic_rag.models import (
     draft_model,
@@ -44,12 +45,13 @@ Rules:
 - If judge feedback is present, use it to fix the previous plan.
 """
 
-WORKER_SYSTEM_PROMPT = """You are a worker LLM.
+WORKER_SYSTEM_PROMPT = """You are a worker LLM for a job-hunt assistant.
 For the given sub-question, decide where the answer should come from:
-- gmail, notion, or jira for live MCP data
-- vector_index for indexed documents
+- gmail for live recruiter email
+- calendar for live interview times and deadlines
+- vector_index for indexed skills, preferences, resume, and experience
 - general_knowledge when no retrieval is needed
-Do not fetch data. Only choose the source and write the search query.
+Choose exactly one source. Do not fetch data. Only choose the source and write the search query.
 If judge feedback is present, use it to correct the previous source choice.
 """
 
@@ -256,7 +258,7 @@ def route_after_worker(
 
 
 def retrieval_node(state: WorkerState) -> dict:
-    """Fetch vector-index evidence, or stub live MCP sources for now."""
+    """Fetch vector-index evidence, or live MCP evidence for gmail and calendar."""
     decision = state.get("source_decision") or {}
     source = decision.get("source", "vector_index")
     query = decision.get("query") or state["sub_question"]
@@ -282,6 +284,41 @@ def retrieval_node(state: WorkerState) -> dict:
                 "fetched_at": fetched_at,
             }
             return {"evidence": evidence, "tool_call": tool_call, "status": status}
+        except Exception as exc:  # noqa: BLE001
+            tool_call = {
+                "name": source,
+                "args": tool_args,
+                "worked": False,
+                "error": str(exc),
+                "fetched_at": fetched_at,
+            }
+            return {"evidence": [], "tool_call": tool_call, "status": "error"}
+
+    if source in MCP_SOURCES:
+        try:
+            fetched = fetch_mcp(
+                source,
+                worker_id=state["worker_id"],
+                query=query,
+                filters=decision.get("filters") or {},
+                top_k=int(tool_args["top_k"]),
+            )
+            tool_call = {
+                "name": fetched["tool_name"],
+                "args": {
+                    **tool_args,
+                    "url": fetched["url"],
+                    "tools": fetched["tools"],
+                    "mcp_args": fetched["args"],
+                },
+                "worked": True,
+                "fetched_at": fetched["fetched_at"],
+            }
+            return {
+                "evidence": fetched["evidence"],
+                "tool_call": tool_call,
+                "status": fetched["status"],
+            }
         except Exception as exc:  # noqa: BLE001
             tool_call = {
                 "name": source,

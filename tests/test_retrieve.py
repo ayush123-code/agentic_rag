@@ -121,7 +121,30 @@ def test_retrieval_node_searches_vector_index(monkeypatch):
     assert result["tool_call"]["worked"] is True
 
 
-def test_retrieval_node_keeps_mcp_stub():
+def test_retrieval_node_fetches_gmail_evidence(monkeypatch):
+    def fake_fetch(source: str, **kwargs):
+        assert source == "gmail"
+        assert kwargs["query"] == "Acme reply"
+        return {
+            "source": "gmail",
+            "url": "http://localhost:8000/mcp",
+            "tool_name": "search_mail",
+            "tools": ["search_mail"],
+            "args": {"query": "Acme reply"},
+            "evidence": [
+                {
+                    "evidence_id": "gmail:m1",
+                    "worker_id": kwargs["worker_id"],
+                    "source": "gmail",
+                    "snippet": "Acme recruiter replied.",
+                    "fetched_at": "2026-12-25T00:00:00+00:00",
+                }
+            ],
+            "status": "ok",
+            "fetched_at": "2026-12-25T00:00:00+00:00",
+        }
+
+    monkeypatch.setattr("agentic_rag.nodes.fetch_mcp", fake_fetch)
     result = retrieval_node(
         {
             "worker_id": "q1",
@@ -136,8 +159,29 @@ def test_retrieval_node_keeps_mcp_stub():
         }
     )
     assert result["status"] == "ok"
-    assert result["evidence"][0]["evidence_id"] == "q1-stub-1"
-    assert result["evidence"][0]["source"] == "gmail"
+    assert result["evidence"][0]["evidence_id"] == "gmail:m1"
+    assert result["tool_call"]["name"] == "search_mail"
+    assert result["tool_call"]["worked"] is True
+
+
+def test_retrieval_node_marks_missing_mcp_url(monkeypatch):
+    monkeypatch.delenv("GMAIL_MCP_URL", raising=False)
+    result = retrieval_node(
+        {
+            "worker_id": "q1",
+            "sub_question": "Did Acme reply?",
+            "source_decision": {
+                "worker_id": "q1",
+                "source": "gmail",
+                "query": "Acme reply",
+                "filters": {},
+                "top_k": 3,
+            },
+        }
+    )
+    assert result["status"] == "error"
+    assert result["tool_call"]["worked"] is False
+    assert "GMAIL_MCP_URL" in result["tool_call"]["error"]
 
 
 def test_retrieval_node_marks_vector_errors(monkeypatch):

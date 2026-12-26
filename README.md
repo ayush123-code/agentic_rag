@@ -81,6 +81,17 @@ This writes a cosine collection to `CHROMA_PERSIST_DIR` (default `./data/chroma`
 
 Workers that choose `vector_index` search this collection with the sub-question, then pass the matching chunks into the draft as evidence.
 
+## MCP connections
+
+Set the live source URLs in `.env`:
+
+```powershell
+GMAIL_MCP_URL=
+CALENDAR_MCP_URL=
+```
+
+When a worker chooses `gmail` or `calendar`, `retrieval_node` opens that MCP connection, calls the source search tool with the query and filters, and maps the returned messages or events to evidence. Live MCP results are not written into Chroma.
+
 ## Next
 
-Add live MCP retrieval and a durable checkpointer.
+Add a durable checkpointer.

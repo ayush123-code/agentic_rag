@@ -32,7 +32,7 @@ class Plan(TypedDict):
 
 class SourceDecision(TypedDict):
     worker_id: str
-    source: Literal["gmail", "notion", "jira", "vector_index", "general_knowledge"]
+    source: Literal["gmail", "calendar", "vector_index", "general_knowledge"]
     query: str
     filters: dict[str, str | list[str] | None]
     top_k: int

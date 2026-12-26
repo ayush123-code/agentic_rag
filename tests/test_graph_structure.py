@@ -42,7 +42,7 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
                         "id": "q1",
                         "question": "What are the project goals?",
                         "priority": 1,
-                        "preferred_sources": ["notion"],
+                        "preferred_sources": ["gmail"],
                     },
                     {
                         "id": "q2",
@@ -55,7 +55,7 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
         }
 
     def fake_worker(state):
-        source = "general_knowledge" if "2 + 2" in state["sub_question"] else "notion"
+        source = "general_knowledge" if "2 + 2" in state["sub_question"] else "gmail"
         return {
             "source_decision": {
                 "worker_id": state["worker_id"],
@@ -84,7 +84,7 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
                 {
                     "marker": "[1]",
                     "evidence_id": "q1-stub-1",
-                    "source": "notion",
+                    "source": "gmail",
                     "fetched_at": "2026-12-24T00:00:00+00:00",
                 }
             ],
@@ -94,7 +94,7 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
                     "user_id": "",
                     "key": "Project X",
                     "value": "summary drafted from worker results",
-                    "source": "notion",
+                    "source": "gmail",
                     "confidence": 0.8,
                     "updated_at": "2026-12-24T00:00:00+00:00",
                 }
@@ -114,11 +114,32 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
             "feedback": "ok",
         }
 
+    def fake_fetch(source: str, **kwargs):
+        return {
+            "source": source,
+            "url": "http://localhost:8000/mcp",
+            "tool_name": "search_mail",
+            "tools": ["search_mail"],
+            "args": {"query": kwargs.get("query", "")},
+            "evidence": [
+                {
+                    "evidence_id": "gmail:msg-1",
+                    "worker_id": kwargs["worker_id"],
+                    "source": source,
+                    "snippet": "Acme recruiter replied.",
+                    "fetched_at": "2026-12-25T00:00:00+00:00",
+                }
+            ],
+            "status": "ok",
+            "fetched_at": "2026-12-25T00:00:00+00:00",
+        }
+
     monkeypatch.setattr("agentic_rag.nodes.llm_planning_node", fake_planning)
     monkeypatch.setattr("agentic_rag.nodes.worker_llm", fake_worker)
     monkeypatch.setattr("agentic_rag.nodes.draft_model", fake_draft)
     monkeypatch.setattr("agentic_rag.nodes.summarizer_model", fake_summarizer)
     monkeypatch.setattr("agentic_rag.nodes.judge_model", fake_judge)
+    monkeypatch.setattr("agentic_rag.nodes.fetch_mcp", fake_fetch)
 
     app = build_graph()
     result = app.invoke(
@@ -134,7 +155,8 @@ def test_graph_runs_parallel_workers_with_stubs(monkeypatch):
     )
 
     assert set(result["worker_results"]) == {"q1", "q2"}
-    assert result["worker_results"]["q1"]["source"] == "notion"
+    assert result["worker_results"]["q1"]["source"] == "gmail"
+    assert result["worker_results"]["q1"]["tool_call"]["worked"] is True
     assert result["worker_results"]["q1"]["evidence"]
     assert result["worker_results"]["q2"]["source"] == "general_knowledge"
     assert result["worker_results"]["q2"]["evidence"] == []
@@ -163,7 +185,7 @@ def test_planning_prompt_includes_long_term_memory(monkeypatch):
                     "id": "q1",
                     "question": "What is the status of Project X?",
                     "priority": 1,
-                    "preferred_sources": ["jira"],
+                    "preferred_sources": ["calendar"],
                 }
             ],
         }
@@ -254,7 +276,7 @@ def test_summarization_prompt_asks_for_memory_facts(monkeypatch):
                         "id": "q1",
                         "question": "What is the status of Project X?",
                         "priority": 1,
-                        "preferred_sources": ["jira"],
+                        "preferred_sources": ["calendar"],
                     }
                 ],
             },
@@ -308,10 +330,10 @@ def test_reject_path_ends_without_final_answer(monkeypatch):
                 "q1": {
                     "id": "q1",
                     "sub_question": "What are the project goals?",
-                    "source": "notion",
+                    "source": "gmail",
                     "status": "ok",
                     "response": "old",
-                    "tool_call": {"name": "notion", "args": {}, "worked": True},
+                    "tool_call": {"name": "gmail", "args": {}, "worked": True},
                     "evidence": [],
                 }
             },
@@ -413,7 +435,7 @@ def test_refetch_fans_out_only_error_workers():
                         "id": "q1",
                         "question": "What are the project goals?",
                         "priority": 1,
-                        "preferred_sources": ["notion"],
+                        "preferred_sources": ["gmail"],
                     },
                     {
                         "id": "q2",
@@ -427,10 +449,10 @@ def test_refetch_fans_out_only_error_workers():
                 "q1": {
                     "id": "q1",
                     "sub_question": "What are the project goals?",
-                    "source": "notion",
+                    "source": "gmail",
                     "status": "error",
                     "response": "old",
-                    "tool_call": {"name": "notion", "args": {}, "worked": False},
+                    "tool_call": {"name": "gmail", "args": {}, "worked": False},
                     "evidence": [],
                 },
                 "q2": {
