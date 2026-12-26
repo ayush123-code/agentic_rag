@@ -1,13 +1,45 @@
 # Agentic RAG
 
-Environment setup for a production-grade agentic RAG system using LangChain, LangGraph, and LangSmith.
+A job-hunt assistant built with LangChain, LangGraph, and LangSmith. It answers questions from two kinds of evidence:
 
-Application code is not included yet.
+- **Stable profile documents** in Chroma: resume, skills, preferences, experience, and interview stories
+- **Live Gmail and Calendar data** over MCP: recruiter email, sent applications, and scheduled events
+
+The graph plans a question, routes each sub-question to one source, retrieves evidence, drafts an answer, and judges the result before accepting it.
+
+## Architecture
+
+```text
+user question
+    -> planner
+    -> parallel workers
+         -> choose source
+         -> query planner (Gmail / Calendar only)
+         -> retrieve evidence
+         -> draft
+    -> summarize
+    -> judge
+         -> accept, or retry by replan / refetch / regenerate
+```
+
+| Source | Used for | Storage |
+| --- | --- | --- |
+| `vector_index` | Skills, resume, preferences, experience | Chroma |
+| `gmail` | Recruiter email and sent applications | Live MCP |
+| `calendar` | Interviews, deadlines, and events | Live MCP |
+| `general_knowledge` | Questions that need no retrieval | None |
+
+Live Gmail and Calendar results are mapped to evidence for the current turn. They are not written into Chroma.
+
+Workers that choose Gmail or Calendar go through `query_planner_llm`. That step reads the live MCP tool schemas and returns a structured tool name plus arguments, such as a Gmail search query or a Calendar time window.
 
 ## Requirements
 
-- Python 3.12 (3.11 is supported; 3.14 is not the default for this stack)
+- Python 3.12. Python 3.11 also works. Python 3.14 is outside the supported range for this stack.
 - [uv](https://docs.astral.sh/uv/)
+- An OpenAI API key
+- A LangSmith API key, if tracing is enabled
+- A Google Cloud OAuth client, if Gmail or Calendar should be queried
 
 ## Setup
 
@@ -18,89 +50,124 @@ uv sync
 copy .env.example .env
 ```
 
-Then edit `.env` and add your API keys.
+Fill in `.env`. Do not commit that file.
 
-Create the LangSmith agent once in the AWS US workspace before sending traces:
+This project is not installed as a Python package (`package = false`). Set `PYTHONPATH` before running module commands:
 
-1. Open [https://aws.smith.langchain.com](https://aws.smith.langchain.com)
-2. Create or connect an agent with Agent ID `agentic-rag`
-3. Use the `local` environment
+```powershell
+$env:PYTHONPATH = "src"
+```
 
-LangGraph tracing is enabled by the environment variables in `.env`. Do not set `LANGSMITH_PROJECT` while `LANGSMITH_AGENT_ID` and `LANGSMITH_AGENT_ENVIRONMENT` are set.
-
-Activate the virtual environment if you want a shell session:
+Activate the virtual environment only if you want a persistent shell session:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 ```
 
-Or run commands through uv without activating:
+## Configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `OPENAI_API_KEY` | Chat model and embeddings |
+| `LANGSMITH_TRACING` | Enable LangSmith tracing |
+| `LANGSMITH_API_KEY` | LangSmith authentication |
+| `LANGSMITH_ENDPOINT` | `https://aws.api.smith.langchain.com` |
+| `LANGSMITH_AGENT_ID` | `agentic-rag` |
+| `LANGSMITH_AGENT_ENVIRONMENT` | `local` |
+| `GMAIL_MCP_URL` | `https://gmailmcp.googleapis.com/mcp/v1` |
+| `CALENDAR_MCP_URL` | `https://calendarmcp.googleapis.com/mcp/v1` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth client |
+| `GOOGLE_OAUTH_REDIRECT_URI` | `http://localhost:8765/` |
+| `GOOGLE_TOKEN_PATH` | `./data/google_token.json` |
+| `CHROMA_PERSIST_DIR` | `./data/chroma` |
+| `CHROMA_COLLECTION` | `job_hunt_docs` |
+| `DOCS_DIR` | `./data/docs` |
+| `EMBEDDING_MODEL` | `text-embedding-3-small` |
+
+Do not set `LANGSMITH_PROJECT` while `LANGSMITH_AGENT_ID` and `LANGSMITH_AGENT_ENVIRONMENT` are set.
+
+Create the LangSmith agent once in the AWS US workspace:
+
+1. Open [https://aws.smith.langchain.com](https://aws.smith.langchain.com)
+2. Create or connect an agent with Agent ID `agentic-rag`
+3. Use the `local` environment
+
+## Ingest the profile corpus
+
+`data/docs` contains a fictional candidate profile for local demos. Ingest chunks those files, embeds them, and upserts them into Chroma:
 
 ```powershell
-uv run python -c "import langchain, langgraph, langsmith; print('environment ok')"
-```
-
-## What this environment includes
-
-- LangChain, LangGraph, LangSmith
-- OpenAI integration
-- Text splitters and Chroma
-- MCP adapters for live sources
-- FastAPI and Uvicorn
-- pytest and Ruff for later development
-
-## LangSmith tracing
-
-Tracing destination:
-
-- `LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com`
-- `LANGSMITH_AGENT_ID=agentic-rag`
-- `LANGSMITH_AGENT_ENVIRONMENT=local`
-
-After the graph exists, run it with tracing enabled and inspect traces in LangSmith under agent `agentic-rag`, environment Local.
-
-## Invoke the graph
-
-After `.env` has `OPENAI_API_KEY`, run one question:
-
-```powershell
-uv run python -m agentic_rag "Summarize Project X" --user-id user-1 --thread-id thread-1
-```
-
-Reuse the same `--thread-id` to keep short-term memory for that conversation.
-
-## Ingest documents into Chroma
-
-The stable job-hunt corpus lives in `data/docs`. After `.env` has `OPENAI_API_KEY`, chunk, embed, and upsert those files:
-
-```powershell
+$env:PYTHONPATH = "src"
 uv run python -m agentic_rag.ingest
 ```
 
-This writes a cosine collection to `CHROMA_PERSIST_DIR` (default `./data/chroma`). Re-running ingest replaces chunks for each `doc_id`.
+The default collection is `job_hunt_docs` at `./data/chroma`. Re-running ingest replaces chunks for each `doc_id`.
 
-Workers that choose `vector_index` search this collection with the sub-question, then pass the matching chunks into the draft as evidence.
+The corpus README is skipped during ingest. Live email and calendar data do not belong in this directory.
 
-## MCP connections
+## Connect Gmail and Calendar
 
-Set the live source URLs and Google OAuth client in `.env`:
-
-```powershell
-GMAIL_MCP_URL=https://gmailmcp.googleapis.com/mcp/v1
-CALENDAR_MCP_URL=https://calendarmcp.googleapis.com/mcp/v1
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
-GOOGLE_OAUTH_REDIRECT_URI=http://localhost:8765/
-```
-
-In Google Cloud, add `http://localhost:8765/` as an authorized redirect URI on the OAuth client, enable the Gmail and Calendar MCP APIs, then sign in once:
+1. In Google Cloud, enable the Gmail API, Gmail MCP API, Calendar API, and Calendar MCP API.
+2. Create an OAuth client for user data, and select **Use this client for an AI-powered agent**.
+3. Add `http://localhost:8765/` as an authorized redirect URI.
+4. Put the client ID and secret in `.env`.
+5. Sign in once:
 
 ```powershell
+$env:PYTHONPATH = "src"
 uv run python -m agentic_rag.google_oauth
 ```
 
-When a worker chooses `gmail` or `calendar`, `retrieval_node` opens that MCP connection with the Google access token, calls the source search tool with the query and filters, and maps the returned messages or events to evidence. Live MCP results are not written into Chroma.
+The access token is cached at `GOOGLE_TOKEN_PATH`. Later MCP calls refresh that token when needed.
+
+## Ask a question
+
+```powershell
+$env:PYTHONPATH = "src"
+uv run python -m agentic_rag "What job applications did I send in the last two weeks?" --user-id user-1 --thread-id thread-1
+```
+
+The CLI prints JSON with `accepted`, `attempts`, `final_answer`, and `judge_result`. The process exits `0` when the judge accepts the answer.
+
+Reuse the same `--thread-id` to keep short-term memory for that conversation. `--user-id` keys long-term memory facts. `--max-attempts` defaults to `3`.
+
+Example questions:
+
+```powershell
+uv run python -m agentic_rag "What events do I have tomorrow?" --user-id user-1 --thread-id thread-1
+uv run python -m agentic_rag "What backend skills are on the resume?" --user-id user-1 --thread-id thread-1
+```
+
+## Project layout
+
+```text
+src/agentic_rag/
+  graph.py          Parent and worker LangGraph
+  nodes.py          Planning, routing, retrieval, drafting, judging
+  models.py         Structured Luna model calls
+  ingest.py         Markdown ingest into Chroma
+  retrieve.py       Vector search
+  mcp.py            Gmail and Calendar MCP fetch
+  google_oauth.py   Local Google sign-in
+  memory.py         In-process long-term memory
+  run.py            CLI
+data/docs/          Stable profile corpus
+tests/              Graph, ingest, retrieval, and MCP tests
+```
+
+## Development
+
+```powershell
+uv run pytest
+uv run ruff check src tests
+```
+
+## Current limits
+
+- The checkpointer and long-term memory are in-process. Restarting the CLI clears thread history and saved facts.
+- FastAPI and Uvicorn are installed, but there is no HTTP API yet.
+- Gmail and Calendar access is read-only.
 
 ## Next
 
-Add a durable checkpointer.
+Add a durable checkpointer, then an eval set for the live job-hunt questions.
